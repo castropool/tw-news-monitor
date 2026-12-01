@@ -200,8 +200,12 @@ def month_spend(month: str | None = None, *, path: Path | None = None) -> float:
         conn.close()
 
 
-def check_budget(*, now: datetime | None = None, path: Path | None = None) -> None:
-    """Raise BudgetExceeded once this month's estimated spend reaches the ceiling.
+OUTPUT_TOKENS_RESERVED = 2000  # output assumed for a call before it is made
+
+
+def check_budget(*, now: datetime | None = None, path: Path | None = None, pending_cost: float = 0.0) -> None:
+    """Raise BudgetExceeded when this month's estimated spend, plus ``pending_cost``
+    (the estimated cost of the call about to be made), would exceed the ceiling.
 
     A ledger that cannot be read does not block calls (logged instead).
     """
@@ -211,9 +215,10 @@ def check_budget(*, now: datetime | None = None, path: Path | None = None) -> No
         logger.warning("AI usage ledger unreadable (%s); budget not enforced for this call", exc)
         return
     ceiling = budget_usd()
-    if spent >= ceiling:
+    if spent >= ceiling or spent + pending_cost > ceiling:
         raise BudgetExceeded(
-            f"monthly AI budget reached: estimated ${spent:.2f} of ${ceiling:.2f}"
+            f"monthly AI budget reached: estimated ${spent:.2f} spent"
+            f" + ${pending_cost:.4f} for this call, ceiling ${ceiling:.2f}"
         )
 
 
@@ -231,9 +236,10 @@ def record_call(
     error: str | None = None,
     now: datetime | None = None,
     path: Path | None = None,
+    tokens_estimated: bool = False,
 ) -> float:
     """Log one call; returns its estimated cost. Never raises."""
-    estimated = False
+    estimated = tokens_estimated
     if status == "success" and not (input_tokens or output_tokens):
         input_tokens, output_tokens = estimate_tokens(prompt_text), estimate_tokens(output_text)
         estimated = True
