@@ -57,9 +57,12 @@ MIN_QUOTE_CHARS = 6
 
 
 def system_prompt(program: str = "P4") -> str:
-    """P4 keeps its dedicated prompt; other programs fill the generic one."""
-    if program == "P4":
-        return PROMPT_PATH.read_text(encoding="utf-8")
+    """Every program, P4 included, fills the generic prompt with its own questions.
+
+    (P4 used a dedicated PLA-activity prompt, ``prompts/claims_p4.md``, until
+    2026-12-02; the six programs now share one footing: events, statements,
+    decisions and the evidence ladder.)
+    """
     from ..programs import program as program_cfg
 
     cfg = program_cfg(program)
@@ -69,7 +72,8 @@ def system_prompt(program: str = "P4") -> str:
 
 
 def claim_types(program: str = "P4") -> frozenset:
-    return CLAIM_TYPES if program == "P4" else GENERIC_CLAIM_TYPES
+    # P4 still accepts its earlier types, so claims stored before 2026-12-02 stay valid.
+    return CLAIM_TYPES | GENERIC_CLAIM_TYPES if program == "P4" else GENERIC_CLAIM_TYPES
 
 
 def prompt_version(program: str = "P4") -> str:
@@ -406,15 +410,31 @@ def run_extraction(conn: sqlite3.Connection, *, days: int = 7, limit: int = 20, 
     return totals
 
 
+def runs_today(conn: sqlite3.Connection, program: str, *, now: datetime | None = None) -> int:
+    """Extraction runs for this program's current prompt since midnight UTC (daily AI cap)."""
+    ensure_tables(conn)
+    day = (now or datetime.now(timezone.utc)).date().isoformat()
+    return int(conn.execute(
+        "SELECT COUNT(*) FROM claim_extraction_runs WHERE prompt_version = ? AND ran_at >= ?",
+        (prompt_version(program), day),
+    ).fetchone()[0])
+
+
 def run_safe(db, **kw) -> dict:
     """Regular-run hook (PILOT_EXTRACTION_ENABLED); never raises."""
     if db is None or not enabled():
         return {"status": "disabled"}
     try:
-        limit = int(os.getenv("PILOT_EXTRACTION_MAX_PER_RUN", "10"))
-        programs = [p.strip() for p in os.getenv("PILOT_EXTRACTION_PROGRAMS", "P4").split(",") if p.strip()]
+        per_run = int(os.getenv("PILOT_EXTRACTION_MAX_PER_RUN", "10"))
+        per_day = int(os.getenv("PILOT_EXTRACTION_DAILY_MAX", "15"))
+        programs = [p.strip() for p in os.getenv("PILOT_EXTRACTION_PROGRAMS", "P1,P2,P3,P4,P5,P6").split(",")
+                    if p.strip()]
         results = {}
         for program in programs:
+            limit = min(per_run, max(0, per_day - runs_today(db.conn, program, now=kw.get("now"))))
+            if limit == 0:
+                results[program] = {"status": "ok", "articles": 0, "daily_cap_reached": True}
+                continue
             results[program] = run_extraction(db.conn, days=2, limit=limit, program=program, **kw)
             if results[program].get("status") in ("budget_exceeded", "no_model_configured"):
                 break

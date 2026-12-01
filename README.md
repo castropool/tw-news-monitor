@@ -197,6 +197,22 @@ python -m app.pilot.weekly revision --week-ending 2026-11-22 --id 1 accept --rev
 
 - 修订建议（`app/pilot/revisions.py`）：新草稿与上一份已核准周报比较，按固定规则提出「建议修订」（第七节）：假设的指标净支持变号或变动 ≥2；上次要点所引事实之后被驳回或失效；共机活动在「偏高（≥1.3×）/正常/偏低（≤0.8×）」之间转换。每项写明理由，分析员逐项 accept / dismiss；仍有未决项时不能核准。
 
+### 六课题综合研判周报（`app/programs/combined.py`，2026-12-02 起的主要产出）
+
+- 每周一份，六个课题合在一份报告：开头「跨课题总结」（模型撰写，每条须引用各章研判要点编号，数字须出现在所引要点中，否则标 ⚠）、「本周概览」表（各课题事实数、最高证据阶段、证据阶梯上升的问题、最被支持的假设、⚠ 数、待决修订）、「跨课题事件」，然后 P1–P6 各一章。
+- 以事件、表态、决定与证据阶梯为核心；不含共机架次。P4 的事实抽取也改用通用提示词（证据阶梯 + 所属问题）。
+- 修订建议按课题与上一份已核准的综合周报比较，全篇连续编号；有 ⚠ 或未决修订时不能核准。文件在 `data/assessments/all/<周六日期>/`。
+
+```
+python -m app.programs.combined generate            # 默认：最近一个周六结束的那一周
+python -m app.programs.combined approve --week-ending 2026-11-29 --reviewer 你的名字
+python -m app.programs.combined revision --week-ending 2026-11-29 --id 3 accept --reviewer 你的名字
+python -m app.programs.combined status
+```
+
+- `WEEKLY_AUTO_DRAFT=true` 时每周日自动生成（`WEEKLY_FORMAT=combined` 为默认；`separate` 则按 `WEEKLY_PROGRAMS` 分开生成）；核准后经 `PROGRAM_DELIVERY_ENABLED` 发送。
+- 事实抽取默认涵盖六个课题（`PILOT_EXTRACTION_PROGRAMS`），每个课题每次运行最多 `PILOT_EXTRACTION_MAX_PER_RUN`（10）篇、每天最多 `PILOT_EXTRACTION_DAILY_MAX`（15）篇，以控制 AI 费用。
+
 ### 研究计划 P1–P6（`app/programs/`，阶段 2–4，默认全部关闭）
 
 - 计划设置：`config/programs.yaml`（每个计划的长期问题、指标、至少三个竞争假设、文章归类规则）；`python -m app.programs.tagging --days 30` 把文章归入一个或多个计划（表 `program_tags`）。

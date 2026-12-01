@@ -68,6 +68,7 @@ def test_failed_send_is_retried_next_run(db, delivering):
 
 def test_sunday_auto_draft_and_only_approved_weeks_are_sent(db, delivering, monkeypatch):
     monkeypatch.setenv("WEEKLY_AUTO_DRAFT", "true")
+    monkeypatch.setenv("WEEKLY_FORMAT", "separate")  # per-program drafts (the default is one combined report)
     monkeypatch.setenv("WEEKLY_PROGRAMS", "P4,P3")
     monkeypatch.setenv("SUMMARIZER_API_KEY", "")
     monkeypatch.setenv("DEEPSEEK_API_KEY", "")
@@ -128,3 +129,19 @@ def test_missing_feishu_settings_never_stop_the_run(db, delivering, monkeypatch)
     monkeypatch.setenv("PROGRAM_NOTIFIER", "feishu")
     monkeypatch.delenv("FEISHU_WEBHOOK_URL", raising=False)
     assert dl.run_safe(db, now=at_taipei(DAY, 7))["status"] == "notifier_not_configured"
+
+
+def test_sunday_draft_is_the_combined_report_by_default(db, delivering, monkeypatch):
+    monkeypatch.setenv("WEEKLY_AUTO_DRAFT", "true")
+    monkeypatch.delenv("WEEKLY_FORMAT", raising=False)
+    monkeypatch.setenv("SUMMARIZER_API_KEY", "")
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "")
+    sunday, saturday = DAY + timedelta(days=2), DAY + timedelta(days=1)
+    rec = RecordingNotifier()
+    assert dl.run(db, now=at_taipei(sunday, 9), notifier=rec)["drafted"] == ["ALL"]
+    assert pw.read_meta(saturday, "ALL")["status"] == "draft"
+    assert not any("綜合研判週報" in m for m in rec.messages)  # drafts are never sent
+    pw.decide(saturday, "approved", "analyst", program="ALL")
+    out = dl.run(db, now=at_taipei(sunday, 10), notifier=rec)
+    assert f"weekly:ALL:{saturday}" in out["sent"]
+    assert any("六課題綜合研判週報（已經分析員核准）" in m for m in rec.messages)

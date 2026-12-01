@@ -94,11 +94,10 @@ for program in ("P4", "P3"):
 PY
   run "D4 AI usage after" "$PY" -m app.ai_usage
 
-  section "E. Weekly drafts"
-  run "E1 P4 draft" "$PY" -m app.pilot.weekly generate --week-ending 2026-11-14 --force
-  run "E1 P4 draft text" cat data/assessments/p4/2026-11-14/draft.md
-  run "E2 P3 draft" "$PY" -m app.programs.weekly generate --program P3 --week-ending 2026-11-14 --force
-  run "E2 P3 draft text" cat data/assessments/p3/2026-11-14/draft.md
+  section "E. Combined six-program weekly report"
+  WEEK_END=$("$PY" -c "from datetime import date; from app.programs.delivery import last_saturday; print(last_saturday(date.today()))")
+  STEP_TIMEOUT=1800 run "E1 combined report ($WEEK_END)" "$PY" -m app.programs.combined generate --week-ending "$WEEK_END" --force
+  run "E1 combined report text" cat "data/assessments/all/$WEEK_END/draft.md"
 
   section "F. Assistant"
   STEP_TIMEOUT=1200 run "F1 assistant ask" "$PY" -m app.programs.assistant ask "最近共機逾越中線的情況如何？" --program P4

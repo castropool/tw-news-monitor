@@ -137,10 +137,18 @@ def tally_matrix(matrix: dict[int, dict[str, str]], hypotheses: list[str]) -> di
     return tally
 
 
+_AUTO = object()
+
+
 def build_draft(conn: sqlite3.Connection, program: str, week_ending: date, *, client=None, use_llm: bool = True,
-                now: datetime | None = None) -> Draft:
-    if program == "P4":
-        raise ValueError("P4 uses app.pilot.weekly")
+                now: datetime | None = None, previous=_AUTO, revision_start: int = 1) -> Draft:
+    """One program's weekly draft.
+
+    ``previous`` overrides the approved assessment to compare with (the
+    combined report passes each program's part of the last approved combined
+    report); ``revision_start`` numbers revision suggestions from that id so
+    they are unique across a combined report.
+    """
     cfg_all = prog.load()
     cfg = prog.program(program)
     labels = cfg_all["ladder_labels"]
@@ -201,9 +209,13 @@ def build_draft(conn: sqlite3.Connection, program: str, week_ending: date, *, cl
                        "confidence": j.confidence} for j in judgments],
         "fact_claim_ids": [f["id"] for f in facts],
         "ladder_top": {r.question: r.top for r in ladder_rows},
+        "ladder_climbs": [r.question for r in ladder_rows if r.climbed],
     }
-    previous = pilot_revisions.previous_approved(assessment_dir(program), start.isoformat())
+    if previous is _AUTO:
+        previous = pilot_revisions.previous_approved(assessment_dir(program), start.isoformat())
     suggestions = pilot_revisions.suggest(conn, previous, state)
+    for offset, s in enumerate(suggestions):
+        s["id"] = revision_start + offset
     now = now or datetime.now(timezone.utc)
     md = render(program, cfg, labels, start, week_ending, ladder_md, judgments, matrix, tally, facts, links,
                 model=model, error=error, use_llm=use_llm, now=now,
@@ -289,7 +301,7 @@ def render(program, cfg, labels, start, end, ladder_md, judgments, matrix, tally
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m app.programs.weekly")
     sub = parser.add_subparsers(dest="cmd", required=True)
-    choices = ("P1", "P2", "P3", "P5", "P6")
+    choices = ("P1", "P2", "P3", "P4", "P5", "P6")
     for name in ("generate", "approve", "reject", "revision"):
         p = sub.add_parser(name)
         p.add_argument("--program", required=True, choices=choices)

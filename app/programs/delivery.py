@@ -119,6 +119,14 @@ def auto_draft(conn: sqlite3.Connection, now: datetime) -> list[str]:
         return []
     week_end = last_saturday(local.date())
     done = []
+    if os.getenv("WEEKLY_FORMAT", "combined").strip().lower() == "combined":
+        # One combined report for all six programs (decided 2026-12-02).
+        from . import combined
+
+        if pw.read_meta(week_end, combined.PROGRAM) is None:
+            pw.write_draft(combined.build(conn, week_end, now=now), week_end, now=now)
+            done.append(combined.PROGRAM)
+        return done
     for pid in weekly_programs():
         if pw.read_meta(week_end, pid) is not None:
             continue
@@ -138,7 +146,7 @@ def approved_assessments() -> list[tuple[str, date, str]]:
     from ..pilot import weekly as pw
 
     out = []
-    for pid in prog.PROGRAM_IDS:
+    for pid in (*prog.PROGRAM_IDS, "ALL"):
         folder = pw.assessment_dir(pid)
         for meta_path in sorted(folder.glob("*/meta.json")) if folder.exists() else []:
             meta = json.loads(meta_path.read_text(encoding="utf-8"))
@@ -149,6 +157,10 @@ def approved_assessments() -> list[tuple[str, date, str]]:
 
 
 def weekly_message(pid: str, week_end: date, text: str) -> str:
+    if pid == "ALL":
+        from .combined import TITLE
+
+        return f"{HEADER}{TITLE}（已經分析員核准）截至 {week_end}\n\n{text}"
     name = prog.program(pid)["name"]
     return f"{HEADER}{pid} {name} 週報（已經分析員核准）截至 {week_end}\n\n{text}"
 

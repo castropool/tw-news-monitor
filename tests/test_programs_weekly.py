@@ -121,9 +121,9 @@ def test_hypothesis_shift_suggestion_next_week(db):
     assert any(r["kind"] == "hypothesis_shift" for r in d2.revisions)
 
 
-def test_p4_is_refused_and_no_facts_needs_no_model(db):
-    with pytest.raises(ValueError):
-        gw.build_draft(db.conn, "P4", END)
+def test_p4_uses_the_common_format_and_no_facts_needs_no_model(db):
+    p4 = gw.build_draft(db.conn, "P4", END, use_llm=False, now=NOW)
+    assert "台海安全與突發情勢週報" in p4.markdown and "共機架次" not in p4.markdown
     d = gw.build_draft(db.conn, "P6", END, client=Fake({"status": "error"}), now=NOW)
     assert "未生成：本週無有效事實" in d.markdown
 

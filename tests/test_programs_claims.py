@@ -96,3 +96,19 @@ def test_run_hook_runs_listed_programs(db, monkeypatch):
     fake = Fake([c()])
     out = cl.run_safe(db, client=fake, now=NOW)
     assert set(out["programs"]) == {"P1", "P3"} and out["status"] == "ok"
+
+
+def test_daily_cap_per_program(db, monkeypatch):
+    monkeypatch.setenv("PILOT_EXTRACTION_ENABLED", "true")
+    monkeypatch.setenv("PILOT_EXTRACTION_PROGRAMS", "P3")
+    monkeypatch.setenv("PILOT_EXTRACTION_DAILY_MAX", "1")
+    first = cl.run_safe(db, client=Fake([c()]), now=NOW)
+    assert first["articles"] == 1 and cl.runs_today(db.conn, "P3", now=NOW) == 1
+    assert cl.run_safe(db, client=Fake([c()]), now=NOW).get("daily_cap_reached") is True
+
+
+def test_default_programs_are_all_six(db, monkeypatch):
+    monkeypatch.setenv("PILOT_EXTRACTION_ENABLED", "true")
+    monkeypatch.delenv("PILOT_EXTRACTION_PROGRAMS", raising=False)
+    out = cl.run_safe(db, client=Fake([c()]), now=NOW)
+    assert set(out["programs"]) == {"P1", "P2", "P3", "P4", "P5", "P6"}
