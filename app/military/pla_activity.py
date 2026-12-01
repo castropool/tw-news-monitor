@@ -509,9 +509,17 @@ def inspect_page(html: str, base_url: str = "") -> dict:
     images = [{"src": urljoin(base_url, img.get("src", "")), "alt": (img.get("alt") or "").strip()}
               for img in best.find_all("img") if img.get("src")]
     full = _normalize(soup.get_text(" ", strip=True))
+    attachment_ext = (".pdf", ".jpg", ".jpeg", ".png", ".gif", ".doc", ".docx", ".odt", ".xls", ".xlsx", ".zip")
+    attachments = []
+    for a in soup.find_all("a", href=True):
+        href = a["href"].strip()
+        low = href.lower().split("?")[0]
+        if low.endswith(attachment_ext) or any(k in href.lower() for k in ("download", "getfile", "filedownload")):
+            attachments.append({"href": urljoin(base_url, href), "text": a.get_text(" ", strip=True)[:60]})
     return {
         "content": _normalize(best.get_text("\n", strip=True))[:2500],
         "images": images[:10],
+        "attachments": attachments[:10],
         "mentions_aircraft": "共機" in full,
         "mentions_vessels": "共艦" in full,
     }
@@ -684,6 +692,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"images in content: {len(info['images'])}")
         for img in info["images"]:
             print(f"  {img['src']}  alt={img['alt']!r}")
+        print(f"attachments on page: {len(info['attachments'])}")
+        for att in info["attachments"]:
+            print(f"  {att['href']}  text={att['text']!r}")
         print("--- content ---")
         print(info["content"])
         return 0

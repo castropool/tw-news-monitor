@@ -40,6 +40,7 @@ class DeepSeekClient:
         self.task = task
         self._last_request: dict = {}
         self._last_content = ''
+        self._responses: list = []
 
     @property
     def provider(self) -> str:
@@ -61,21 +62,33 @@ class DeepSeekClient:
                     result.update(status='success', input_tokens=0, output_tokens=0, cached=True)
                     return result
         try:
-            ai_usage.check_budget()
+            # Refuse a call that would itself cross the ceiling, not only once it is crossed.
+            prompt_tokens = ai_usage.estimate_tokens(system_prompt + user_prompt)
+            ai_usage.check_budget(pending_cost=ai_usage.estimate_cost(
+                self.model, prompt_tokens, min(prompt_tokens, ai_usage.MAX_OUTPUT_ESTIMATE)))
         except ai_usage.BudgetExceeded as exc:
             logger.warning('AI call skipped (%s): %s', self.task, exc)
             ai_usage.record_call(task=self.task, provider=self.provider, model=self.model,
                                  status='blocked', error=str(exc))
             return {'status': 'error', 'error': 'budget_exceeded'}
         self._last_content = ''
+        self._responses = []
         started = time.monotonic()
         result = self._analyze(system_prompt, user_prompt)
+        # Charge every response that arrived (a reply whose JSON could not be
+        # read, or one followed by a retry, was still billed by the endpoint).
+        in_tokens = sum(r[0] for r in self._responses)
+        out_tokens = sum(r[1] for r in self._responses)
+        estimated = False
+        if self._responses and not (in_tokens or out_tokens):
+            prompt_tokens = ai_usage.estimate_tokens(system_prompt + user_prompt)
+            in_tokens = prompt_tokens * len(self._responses)
+            out_tokens = sum(ai_usage.estimate_tokens(r[2]) for r in self._responses)
+            estimated = True
         ai_usage.record_call(
             task=self.task, provider=self.provider, model=self.model,
             status='success' if result.get('status') == 'success' else 'error',
-            prompt_text=system_prompt + user_prompt, output_text=self._last_content,
-            input_tokens=int(result.get('input_tokens') or 0),
-            output_tokens=int(result.get('output_tokens') or 0),
+            input_tokens=in_tokens, output_tokens=out_tokens, tokens_estimated=estimated,
             duration_ms=int((time.monotonic() - started) * 1000),
             error=None if result.get('status') == 'success' else str(result.get('error')),
         )
@@ -125,6 +138,8 @@ class DeepSeekClient:
                 content = data['choices'][0]['message']['content']
                 self._last_content = content or ''
                 usage = data.get('usage', {})
+                self._responses.append((int(usage.get('prompt_tokens') or 0),
+                                        int(usage.get('completion_tokens') or 0), content or ''))
                 result = parse_json_content(content)
                 result['status'] = 'success'
                 result['input_tokens'] = usage.get('prompt_tokens', 0)

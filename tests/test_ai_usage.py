@@ -200,3 +200,47 @@ def test_strong_tier_gets_a_longer_timeout(monkeypatch):
     monkeypatch.delenv("AI_STRONG_TIMEOUT_SECONDS", raising=False)
     assert ai_client.make_client("summary").timeout == 60
     assert ai_client.make_client("assistant", "strong").timeout == 420
+
+
+def test_reply_with_unreadable_json_is_still_charged(monkeypatch):
+    """Audit finding: a billed reply whose JSON failed to parse was logged at $0."""
+    import httpx
+
+    monkeypatch.setattr(httpx, "post", lambda url, **kw: Resp(content="這不是 JSON", usage={
+        "prompt_tokens": 1000, "completion_tokens": 400}))
+    client = DeepSeekClient(api_key="k", model="deepseek/deepseek-v4-flash", max_retries=0)
+    assert client.analyze("sys", "user")["error"] == "json_parse"
+    (_, _, status, _, tin, tout, cost), = ai_usage.month_report()
+    assert (status, tin, tout) == ("error", 1000, 400) and cost > 0
+
+
+def test_unreadable_reply_from_gateway_without_usage_is_estimated(monkeypatch):
+    import httpx
+
+    monkeypatch.setattr(httpx, "post", lambda url, **kw: Resp(content="半截回答"))
+    DeepSeekClient(api_key="k", model="deepseek/deepseek-v4-flash", max_retries=0).analyze("系統", "輸入")
+    assert ai_usage.month_spend() > 0
+
+
+def test_each_billed_retry_is_counted(monkeypatch):
+    import httpx
+
+    replies = iter([Resp(content='["list, not object"]', usage={"prompt_tokens": 500, "completion_tokens": 50}),
+                    Resp(content='{"ok": true}', usage={"prompt_tokens": 500, "completion_tokens": 50})])
+    monkeypatch.setattr(httpx, "post", lambda url, **kw: next(replies))
+    monkeypatch.setattr(deepseek_module.time, "sleep", lambda s: None)
+    assert DeepSeekClient(api_key="k", model="m", max_retries=1).analyze("s", "u")["status"] == "success"
+    (_, _, _, _, tin, tout, _), = ai_usage.month_report()
+    assert (tin, tout) == (1000, 100)
+
+
+def test_a_call_that_would_cross_the_ceiling_is_refused(posts, monkeypatch):
+    """Audit finding: one call could take spend past the ceiling."""
+    monkeypatch.setenv("AI_MONTHLY_BUDGET_USD", "1")
+    ai_usage.record_call(task="t", provider="p", model="deepseek/deepseek-v4-pro", status="success",
+                         input_tokens=0, output_tokens=250_000)  # $0.99 at peak rate
+    assert ai_usage.month_spend() < 1
+    big_prompt = "長" * 50_000  # ~ $0.07 more at the pro rate
+    result = DeepSeekClient(api_key="k", model="deepseek/deepseek-v4-pro").analyze("sys", big_prompt)
+    assert result["error"] == "budget_exceeded" and posts == []
+    assert DeepSeekClient(api_key="k", model="deepseek/deepseek-v4-flash").analyze("s", "短")["status"] == "success"

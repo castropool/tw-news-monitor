@@ -423,3 +423,12 @@ def test_inspect_page_finds_content_and_images_not_menus():
     assert "如附圖" in info["content"] and "選單項目" not in info["content"]
     assert info["images"] == [{"src": "https://www.mnd.gov.tw/img/plaact-0112.jpg", "alt": "共機活動示意圖"}]
     assert info["mentions_aircraft"] is True and info["mentions_vessels"] is False
+
+
+def test_inspect_lists_downloadable_attachments():
+    html = ("<div class='content'><h2>中共解放軍臺海周邊海、空域動態(114年1月26日)</h2><p>詳如附件。</p>"
+            "<a href='/upload/plaact/20250126.pdf'>20250126.pdf</a>"
+            "<a href='/common/download?id=83958'>下載附件</a><a href='/news/plaactlist'>回列表</a></div>")
+    info = pla.inspect_page(html, "https://www.mnd.gov.tw/news/plaact/83958")
+    assert [a["href"] for a in info["attachments"]] == [
+        "https://www.mnd.gov.tw/upload/plaact/20250126.pdf", "https://www.mnd.gov.tw/common/download?id=83958"]
