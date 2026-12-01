@@ -134,3 +134,54 @@ def test_cli(db, capsys):
     assert gw.main(["generate", "--program", "P3", "--week-ending", "2026-11-15", "--no-llm", "--db", path]) == 0
     assert "Draft written" in capsys.readouterr().out
     db.connect()
+
+
+def _fact(i, **over):
+    base = {"id": i, "claim_type": "decision", "kind": "fact", "ladder": "decision", "actor": "國防部",
+            "action": f"行動{i}", "event_date": "2026-11-13", "quantity": None, "unit": None, "quote": f"原文引文第{i}條內容",
+            "review_status": "unreviewed", "source_name": f"來源{i}", "background": 0}
+    base.update(over)
+    return base
+
+
+def test_select_facts_drops_old_format_separates_background_and_merges():
+    facts = [
+        _fact(1, ladder=None),                                              # old PLA-count prompt
+        _fact(2, background=1, quote="2023年的歷史事件引文"),                 # background
+        _fact(3, ladder="rhetoric"),
+        _fact(4, quote="同一事實的原文引文", source_name="中央社"),
+        _fact(5, quote="同一事實的原文引文", source_name="自由時報", action="另一種說法"),
+        _fact(6, ladder="effect", review_status="confirmed"),
+    ]
+    links = {4: ["P3-Q1"], 5: ["P3-Q2"]}
+    kept, bg, stats = gw.select_facts(facts, links)
+    assert [f["id"] for f in kept] == [6, 4, 3]                # highest stage/confirmed first, rhetoric last
+    assert kept[1]["sources"] == {"中央社", "自由時報"} and links[4] == ["P3-Q1", "P3-Q2"]
+    assert [f["id"] for f in bg] == [2]
+    assert stats == {"old_format": 1, "merged": 1, "overflow": 0, "background": 1}
+
+
+def test_select_facts_caps_the_chapter():
+    kept, _, stats = gw.select_facts([_fact(i) for i in range(1, 51)], {})
+    assert len(kept) == gw.MAX_FACTS and stats["overflow"] == 10
+
+
+def test_background_listed_separately_and_not_counted(db):
+    db.save_articles([Article(source_id="s", source_name="中央社", category="international", title="台瓜貿易 美國 台灣 軍售 DSCA",
+                              url="https://x/bg", published_at=datetime(2026, 11, 14, 8), fetched_at=datetime(2026, 11, 14, 8),
+                              position=1)])
+    db.save_article_texts({"https://x/bg": "自由貿易協定生效後雙邊貿易增長103%。"}, extractor="t", fetched_at=NOW)
+    tagging.tag_range(db.conn, datetime(2026, 11, 13, tzinfo=timezone.utc), NOW, now=NOW)
+    bg = claim(quote="自由貿易協定生效後雙邊貿易增長103%", ladder="effect", is_background=True, event_date=None,
+               question_ids=["P3-Q1"])
+
+    class OnlyBg:
+        model = "flash"
+
+        def analyze(self, system, user):
+            return {"status": "success", "claims": [bg] if "x/bg" in user else []}
+
+    cl.run_extraction(db.conn, client=OnlyBg(), now=NOW, program="P3", days=30)
+    md = gw.build_draft(db.conn, "P3", END, use_llm=False, now=NOW).markdown
+    assert "### 背景資料" in md and "增長103%" in md.split("### 背景資料")[1]
+    assert "| P3-Q1 | — | — |" in md   # the background fact is not counted in the ladder table

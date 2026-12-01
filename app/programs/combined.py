@@ -230,6 +230,23 @@ def render(start, end, chapters, points, items, labels, *, error, model, now) ->
     return "\n".join(L).rstrip() + "\n"
 
 
+def topup_extraction(conn: sqlite3.Connection, week_ending: date, per_program: int, *, client=None,
+                     now: datetime | None = None) -> dict:
+    """Extract the week's most relevant not-yet-extracted articles for every program."""
+    from ..pilot import claims as cl
+
+    now = now or datetime.now(timezone.utc)
+    start = week_ending - timedelta(days=6)
+    days = max(7, (now.date() - start).days + 1)
+    out = {}
+    for pid in prog.PROGRAM_IDS:
+        out[pid] = cl.run_extraction(conn, days=days, limit=per_program, client=client, now=now, program=pid,
+                                     until=week_ending)
+        if out[pid].get("status") in ("budget_exceeded", "no_model_configured"):
+            break
+    return out
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m app.programs.combined")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -239,6 +256,8 @@ def main(argv: list[str] | None = None) -> int:
                        help="YYYY-MM-DD, last day of the week (default: last Saturday, Taipei)")
         if name == "generate":
             p.add_argument("--no-llm", action="store_true")
+            p.add_argument("--extract", type=int, default=0, metavar="N",
+                           help="first extract up to N of the week's most relevant articles per program (AI budget)")
             p.add_argument("--force", action="store_true")
             p.add_argument("--db")
         elif name == "revision":
@@ -272,6 +291,8 @@ def main(argv: list[str] | None = None) -> int:
         from ..settings import get_settings
 
         with Database(args.db or get_settings().news_db_path) as db:
+            if args.extract > 0 and not args.no_llm:
+                print(topup_extraction(db.conn, week_ending, args.extract))
             draft = build(db.conn, week_ending, use_llm=not args.no_llm)
         folder = write_draft(draft, week_ending, force=args.force)
         print(f"Draft written: {folder / 'draft.md'}  (facts={draft.n_facts}, flagged={draft.n_flagged}, "

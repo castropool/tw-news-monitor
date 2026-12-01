@@ -202,9 +202,13 @@ python -m app.pilot.weekly revision --week-ending 2026-11-22 --id 1 accept --rev
 - 每周一份，六个课题合在一份报告：开头「跨课题总结」（模型撰写，每条须引用各章研判要点编号，数字须出现在所引要点中，否则标 ⚠）、「本周概览」表（各课题事实数、最高证据阶段、证据阶梯上升的问题、最被支持的假设、⚠ 数、待决修订）、「跨课题事件」，然后 P1–P6 各一章。
 - 以事件、表态、决定与证据阶梯为核心；不含共机架次。P4 的事实抽取也改用通用提示词（证据阶梯 + 所属问题）。
 - 修订建议按课题与上一份已核准的综合周报比较，全篇连续编号；有 ⚠ 或未决修订时不能核准。文件在 `data/assessments/all/<周六日期>/`。
+- 每章事实：只收「本周新发展」（抽取时标 `is_background` 的历史与统计另列「背景资料」，不计入研判）；同一事实被多家媒体转述会合并并注明来源数；改版前无证据阶梯的旧事实不列入；每章最多 40 条，证据阶段高者优先。
+- 抽取挑文章时，命中课题强关键词或主题规则（如九合一选举 → P6）的文章优先，其次是有全文的；`generate --extract 20` 会先为每个课题补抽该周最相关的 20 篇再生成。
+- P4 只收台海安全相关文章（不再收全部军事分类），且抽取说明排除例行的每日架次通报。
 
 ```
 python -m app.programs.combined generate            # 默认：最近一个周六结束的那一周
+python -m app.programs.combined generate --extract 20   # 先为每个课题补抽该周最相关的 20 篇
 python -m app.programs.combined approve --week-ending 2026-11-29 --reviewer 你的名字
 python -m app.programs.combined revision --week-ending 2026-11-29 --id 3 accept --reviewer 你的名字
 python -m app.programs.combined status

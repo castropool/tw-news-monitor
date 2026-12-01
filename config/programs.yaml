@@ -6,6 +6,7 @@
 # Routing (app/programs/tagging.py), on the article title + summary after
 # Simplified -> Traditional folding:
 #   - categories: articles of these categories are always tagged;
+#   - topics: articles already carrying one of these topic labels (news_topics) are tagged;
 #   - strong: any one term tags the article;
 #   - support: at least `min_support` distinct terms tag the article, and, if
 #     `require_any` is set, at least one of those terms must also appear.
@@ -115,10 +116,16 @@ programs:
   P4:
     name: 台海安全與突發情勢
     routing:
-      categories: [military]
-      strong: [共機, 共艦, 海峽中線, 聯合戰備警巡, 東部戰區, 國台辦, 中國海警, 灰色地帶]
-      support: []
-      min_support: 99
+      # Cross-strait security terms only (no longer every military-category article:
+      # promotions, procurement trivia and routine drills are not P4).
+      strong: [共機, 共艦, 海峽中線, 聯合戰備警巡, 東部戰區, 國台辦, 中國海警, 海警船, 灰色地帶, 圍台, 軍演, 正義使命, 海峽雷霆, 封鎖, 台海危機, 兩岸對話, 熱線, 限制水域]
+      support: [共軍, 解放軍, 台海, 兩岸, 北京, 海巡, 金門, 國防部, 中國]
+      min_support: 3
+      require_any: [台海, 臺海, 兩岸, 台灣, 臺灣, 金門, 馬祖, 澎湖, 東部戰區, 國台辦]
+    extraction_note: >-
+      國防部每日共機、共艦架次通報屬例行數據，除非出現具名演習、明顯異常的大規模行動或新型態、新區域的行動，
+      否則不要抽取架次數字；國軍內部人事、例行訓練與裝備細節也不屬本課題。重點是：具名演習與聯合戰備警巡、
+      海警與灰色地帶事件、北京與台北的官方表態、危機溝通或降溫跡象、可能改變局勢判斷的重大事件。
     questions:
       - id: P4-Q1
         text: 共軍在台海周邊是否出現模式中斷的行動（具名演習、新型態、新區域）？
@@ -168,6 +175,8 @@ programs:
   P6:
     name: 國內政治動態
     routing:
+      # Articles the 2026 local-election classifier already labelled (election results, nominations, campaigns).
+      topics: [election_2026_local]
       strong: [立法院表決, 三讀, 黨團協商, 罷免, 不分區, 黨主席, 中常會, 中執會, 藍白合作, 人事任命]
       support: [民進黨, 國民黨, 民眾黨, 立法院, 行政院, 總統府, 黨團, 提名, 初選, 覆議]
       min_support: 2

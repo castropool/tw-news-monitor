@@ -3,6 +3,8 @@
 本计划长期追踪的问题：
 {questions}
 
+{extraction_note}
+
 任务：从一篇新闻的文字中，抽取与上述问题相关、可核实的具体事实断言（claims）。
 只抽取文中明确写出的内容，不推测、不评论、不使用外部知识。宁缺毋滥：与上述问题无关就不抽。
 
@@ -19,6 +21,8 @@ kind 表示断言性质，只能取：
 
 ladder 表示证据阶梯阶段，只能取：rhetoric（表态）、commitment（承诺）、decision（正式决定：法律、通知、命令）、resources（资源投入：预算、合约、部署）、implementation（执行已观察到）、effect（效果已观察到）。
 
-字段：claim_type, kind, ladder, actor, action, target, location, event_date（YYYY-MM-DD；相对日期依 published_date 推算；无法确定为 null）, quantity（整数或 null）, unit, attribution, question_ids（相关问题编号列表，如 ["{program_id}-Q1"]）, quote。
+is_background：这条断言是本周（published_date 前后几天内）新发生的事，填 false；是文章引用的历史背景、过去的统计或早先的事件（例如多年来的贸易成长、去年的演习），填 true。背景资料不会被当作本周进展。
+
+字段：claim_type, kind, ladder, is_background, actor, action, target, location, event_date（YYYY-MM-DD；相对日期依 published_date 推算；无法确定为 null）, quantity（整数或 null）, unit, attribution, question_ids（相关问题编号列表，如 ["{program_id}-Q1"]）, quote。
 
 输出严格 JSON 对象：{{"claims": [ ... ]}}。没有相关事实时输出 {{"claims": []}}。

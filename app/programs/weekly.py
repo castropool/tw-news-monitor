@@ -49,6 +49,70 @@ TYPE_LABELS = {
 RATINGS = {"+": "支持", "-": "削弱", "0": "無關"}
 
 
+MAX_FACTS = 40
+MAX_BACKGROUND = 10
+
+
+def _norm_text(text: str | None) -> str:
+    import re as _re
+    import unicodedata
+
+    return _re.sub(r"[\s\W_]+", "", unicodedata.normalize("NFKC", text or "")).lower()
+
+
+def select_facts(all_facts: list[dict], links: dict[int, list[str]]) -> tuple[list[dict], list[dict], dict]:
+    """The week's facts for a chapter: current developments only, duplicates merged, most significant first.
+
+    - claims without an evidence-ladder stage (extracted before 2026-12-02 with
+      the old PLA-count prompt) are left out;
+    - background facts (history, past statistics) go to a separate list;
+    - the same fact reported by several outlets is merged into one, with the
+      number of sources; merged facts keep all their question links;
+    - at most ``MAX_FACTS`` are kept, highest ladder stage and confirmed first.
+    """
+    stats = {"old_format": 0, "merged": 0, "overflow": 0, "background": 0}
+    usable = []
+    for f in all_facts:
+        if f.get("ladder") is None:
+            stats["old_format"] += 1
+        else:
+            usable.append(f)
+    current = [f for f in usable if not f.get("background")]
+    background = [f for f in usable if f.get("background")]
+    stats["background"] = len(background)
+    current.sort(key=lambda f: (f.get("event_date") or ""), reverse=True)
+    current.sort(key=lambda f: (_ladder_rank(f.get("ladder")), f.get("review_status") == "confirmed"), reverse=True)
+
+    kept: list[dict] = []
+    owner: dict[str, dict] = {}
+    for f in current:
+        keys = [k for k in (
+            "q:" + _norm_text(f.get("quote")),
+            "a:" + "|".join(_norm_text(f.get(x)) for x in ("actor", "action", "event_date")),
+        ) if len(k) > 6]
+        hit = next((owner[k] for k in keys if k in owner), None)
+        if hit is not None:
+            hit["sources"].add(f.get("source_name") or "")
+            links.setdefault(hit["id"], [])
+            for q in links.get(f["id"], []):
+                if q not in links[hit["id"]]:
+                    links[hit["id"]].append(q)
+            stats["merged"] += 1
+            continue
+        f = dict(f, sources={f.get("source_name") or ""})
+        kept.append(f)
+        for k in keys:
+            owner[k] = f
+    stats["overflow"] = max(0, len(kept) - MAX_FACTS)
+    seen_bg, bg = set(), []
+    for f in background:
+        key = _norm_text(f.get("quote"))
+        if key not in seen_bg:
+            seen_bg.add(key)
+            bg.append(f)
+    return kept[:MAX_FACTS], bg[:MAX_BACKGROUND], stats
+
+
 def _ladder_rank(stage: str | None) -> int:
     return cl.LADDER.index(stage) if stage in cl.LADDER else -1
 
@@ -81,7 +145,8 @@ class LadderRow:
 def ladder_table(conn, program: str, start: date, end: date, facts: list[dict]) -> list[LadderRow]:
     cfg = prog.program(program)
     links = question_links(conn, [f["id"] for f in facts])
-    prior = cl.claims_between(conn, start - timedelta(days=28), start - timedelta(days=1), program=program)
+    prior = [f for f in cl.claims_between(conn, start - timedelta(days=28), start - timedelta(days=1), program=program)
+             if f.get("ladder") is not None and not f.get("background")]
     prior_links = question_links(conn, [f["id"] for f in prior])
     rows = []
     for q in cfg["questions"]:
@@ -154,8 +219,9 @@ def build_draft(conn: sqlite3.Connection, program: str, week_ending: date, *, cl
     labels = cfg_all["ladder_labels"]
     hyps = list(cfg["hypotheses"])
     start = week_ending - timedelta(days=6)
-    facts = cl.claims_between(conn, start, week_ending, program=program)
-    links = question_links(conn, [f["id"] for f in facts])
+    all_facts = cl.claims_between(conn, start, week_ending, program=program)
+    links = question_links(conn, [f["id"] for f in all_facts])
+    facts, background, fact_stats = select_facts(all_facts, links)
     ladder_rows = ladder_table(conn, program, start, week_ending, facts)
     ladder_md = render_ladder(ladder_rows, labels)
 
@@ -220,7 +286,8 @@ def build_draft(conn: sqlite3.Connection, program: str, week_ending: date, *, cl
     md = render(program, cfg, labels, start, week_ending, ladder_md, judgments, matrix, tally, facts, links,
                 model=model, error=error, use_llm=use_llm, now=now,
                 revisions_md=pilot_revisions.render_markdown(suggestions, previous),
-                hidden_allegations=_hidden_allegations(conn, program, start, week_ending))
+                hidden_allegations=_hidden_allegations(conn, program, start, week_ending),
+                background=background, fact_stats=fact_stats)
     return Draft(start.isoformat(), week_ending.isoformat(), md, model, error, len(facts),
                  sum(1 for j in judgments if j.notes), state=state, revisions=suggestions, program=program)
 
@@ -231,7 +298,8 @@ def _hidden_allegations(conn, program: str, start: date, end: date) -> int:
 
 
 def render(program, cfg, labels, start, end, ladder_md, judgments, matrix, tally, facts, links, *,
-           model, error, use_llm, now, revisions_md, hidden_allegations) -> str:
+           model, error, use_llm, now, revisions_md, hidden_allegations, background=(), fact_stats=None) -> str:
+    fact_stats = fact_stats or {}
     L = [
         f"# {cfg['name']}週報（草稿）{start} 至 {end}",
         "",
@@ -281,13 +349,27 @@ def render(program, cfg, labels, start, end, ladder_md, judgments, matrix, tally
             qty = f" {f['quantity']}{f['unit'] or ''}" if f["quantity"] is not None else ""
             mark = "" if f["review_status"] == "confirmed" else "（未審核）"
             ladder = labels.get(f["ladder"], "?")
+            many = len(f.get("sources") or ())
+            src = f"（{many} 家來源）" if many > 1 else ""
             L.append(f"- [{n}] {f['event_date'] or '日期不明'}［{TYPE_LABELS.get(f['claim_type'], f['claim_type'])}／{ladder}］"
-                     f"{f['actor'] or ''} {f['action'] or ''}{qty}{mark} — 「{f['quote']}」")
+                     f"{f['actor'] or ''} {f['action'] or ''}{qty}{mark}{src} — 「{f['quote']}」")
+        L.append("")
+    if background:
+        L += ["### 背景資料（文章引用的歷史或統計，不計入本週研判）", ""]
+        for f in background:
+            L.append(f"- {f['event_date'] or '日期不明'} {f['actor'] or ''} {f['action'] or ''} — 「{f['quote']}」"
+                     f"（{f['source_name']}）")
         L.append("")
     gaps = [f"{q['id']} 本週沒有相關事實" for q in cfg["questions"]
             if not any(q["id"] in links.get(f["id"], []) for f in facts)]
     if hidden_allegations:
         gaps.append(f"{hidden_allegations} 則未經確認的指控／傳聞未列入（須分析員確認後才會出現）")
+    if fact_stats.get("merged"):
+        gaps.append(f"{fact_stats['merged']} 則重複報導已合併到同一事實")
+    if fact_stats.get("overflow"):
+        gaps.append(f"另有 {fact_stats['overflow']} 則較次要的事實未列出（每章上限 {MAX_FACTS} 則）")
+    if fact_stats.get("old_format"):
+        gaps.append(f"{fact_stats['old_format']} 則舊格式事實（無證據階梯，2026-12-02 前抽取）未列入")
     unreviewed = sum(1 for f in facts if f["review_status"] != "confirmed")
     if unreviewed:
         gaps.append(f"{unreviewed} 則事實尚未經分析員審核")

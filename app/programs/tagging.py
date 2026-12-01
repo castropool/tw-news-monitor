@@ -48,8 +48,13 @@ def _fold(text: str) -> str:
     return to_traditional(text or "").lower()
 
 
-def match(title: str, summary: str | None, category: str, cfg: dict | None = None) -> dict[str, list[str]]:
-    """program -> reasons (matched category/terms) for one article."""
+def match(title: str, summary: str | None, category: str, cfg: dict | None = None,
+          topics: frozenset | set = frozenset()) -> dict[str, list[str]]:
+    """program -> reasons (matched category/topic/terms) for one article.
+
+    ``topics`` are the article's existing topic labels (news_topics), e.g. the
+    2026 local-election classifier's ``election_2026_local``.
+    """
     cfg = cfg or load()
     text = _fold(f"{title} {summary or ''}")
     out: dict[str, list[str]] = {}
@@ -57,6 +62,10 @@ def match(title: str, summary: str | None, category: str, cfg: dict | None = Non
         r = p.get("routing") or {}
         if category in (r.get("categories") or []):
             out[pid] = [f"category:{category}"]
+            continue
+        hit_topics = sorted(set(r.get("topics") or []) & set(topics))
+        if hit_topics:
+            out[pid] = [f"topic:{t}" for t in hit_topics]
             continue
         also = r.get("require_also") or []
         if also and not any(_fold(t) in text for t in also):
@@ -88,10 +97,16 @@ def tag_range(conn: sqlite3.Connection, since: datetime, until: datetime | None 
         "AND COALESCE(published_at, fetched_at) >= ? AND COALESCE(published_at, fetched_at) <= ?",
         (since.isoformat()[:19], until.isoformat()[:19] + "~"),
     ).fetchall()
+    topics: dict[str, set] = {}
+    for url, topic in conn.execute(
+            "SELECT t.url, t.topic FROM news_topics t JOIN articles a ON a.url = t.url "
+            "WHERE COALESCE(a.published_at, a.fetched_at) >= ? AND COALESCE(a.published_at, a.fetched_at) <= ?",
+            (since.isoformat()[:19], until.isoformat()[:19] + "~")):
+        topics.setdefault(url, set()).add(topic)
     counts: dict[str, int] = {}
     batch = []
     for url, title, summary, category in rows:
-        for pid, reasons in match(title, summary, category, cfg).items():
+        for pid, reasons in match(title, summary, category, cfg, topics.get(url, set())).items():
             batch.append((url, pid, json.dumps(reasons, ensure_ascii=False), stamp))
             counts[pid] = counts.get(pid, 0) + 1
     # Re-tagging replaces rule-based tags for these articles (rules may have

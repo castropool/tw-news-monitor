@@ -67,8 +67,10 @@ def system_prompt(program: str = "P4") -> str:
 
     cfg = program_cfg(program)
     questions = "\n".join(f"- {q['id']} {q['text']}" for q in cfg["questions"])
+    note = str(cfg.get("extraction_note") or "").strip()
     return GENERIC_PROMPT_PATH.read_text(encoding="utf-8").format(
-        program_name=f"{program} {cfg['name']}", program_id=program, questions=questions)
+        program_name=f"{program} {cfg['name']}", program_id=program, questions=questions,
+        extraction_note=f"本课题的抽取说明：{note}" if note else "")
 
 
 def claim_types(program: str = "P4") -> frozenset:
@@ -133,7 +135,7 @@ def ensure_tables(conn: sqlite3.Connection) -> None:
     )
     existing = {r[1] for r in conn.execute("PRAGMA table_info(claims)")}
     for column, ddl in (("program", "program TEXT NOT NULL DEFAULT 'P4'"), ("kind", "kind TEXT"),
-                        ("ladder", "ladder TEXT")):
+                        ("ladder", "ladder TEXT"), ("background", "background INTEGER NOT NULL DEFAULT 0")):
         if column not in existing:
             conn.execute(f"ALTER TABLE claims ADD COLUMN {ddl}")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_claims_program ON claims(program)")
@@ -186,6 +188,7 @@ class Claim:
     kind: str | None = None
     ladder: str | None = None
     question_ids: tuple = ()
+    background: bool = False
 
 
 def _text(value) -> str | None:
@@ -256,6 +259,7 @@ def validate(raw: dict, source: str, published: date | None, program: str = "P4"
         kind=kind,
         ladder=ladder,
         question_ids=question_ids,
+        background=str(raw.get("is_background")).strip().lower() in ("true", "1", "yes"),
     )
 
 
@@ -290,27 +294,39 @@ class SourceDoc:
 
 
 def pending_sources(conn: sqlite3.Connection, *, days: int, limit: int, now: datetime | None = None,
-                    program: str = "P4") -> list[SourceDoc]:
+                    program: str = "P4", until: date | None = None) -> list[SourceDoc]:
+    """Articles to extract, most relevant first.
+
+    Order: articles tagged by a strong term or a topic rule, then articles
+    with stored full text, then newest.  ``until`` (inclusive) bounds the
+    window, e.g. to the week a report covers.
+    """
+    from ..programs.tagging import ensure_table as ensure_tags
+
     ensure_tables(conn)
+    ensure_tags(conn)
     since = ((now or datetime.now(timezone.utc)) - timedelta(days=days)).date().isoformat()
+    tagged = "a.url IN (SELECT url FROM program_tags WHERE program = ?)"
     if program == "P4":
         cats = sorted(inscope_categories())
         marks = ",".join("?" * len(cats))
-        scope_sql, scope_params = f"a.category IN ({marks})", cats
+        scope_sql, scope_params = f"(a.category IN ({marks}) OR {tagged})", [*cats, program]
     else:
-        from ..programs.tagging import ensure_table as ensure_tags
-
-        ensure_tags(conn)
-        scope_sql, scope_params = "a.url IN (SELECT url FROM program_tags WHERE program = ?)", [program]
+        scope_sql, scope_params = tagged, [program]
+    upper = "AND substr(COALESCE(a.published_at, a.fetched_at), 1, 10) <= ?" if until else ""
     rows = conn.execute(
         f"""
         SELECT a.url, a.title, a.summary, COALESCE(a.published_at, a.fetched_at), t.text
-        FROM articles a LEFT JOIN article_texts t ON t.url = a.url
+        FROM articles a
+        LEFT JOIN article_texts t ON t.url = a.url
+        LEFT JOIN program_tags pt ON pt.url = a.url AND pt.program = ?
         WHERE {scope_sql} AND (a.delivery_eligible = 1 OR a.filter_reason = 'research_only')
-          AND COALESCE(a.published_at, a.fetched_at) >= ?
-        ORDER BY COALESCE(a.published_at, a.fetched_at) DESC
+          AND COALESCE(a.published_at, a.fetched_at) >= ? {upper}
+        ORDER BY (COALESCE(pt.reason, '') LIKE '%strong:%' OR COALESCE(pt.reason, '') LIKE '%topic:%') DESC,
+                 (t.text IS NOT NULL) DESC,
+                 COALESCE(a.published_at, a.fetched_at) DESC
         """,
-        (*scope_params, since),
+        (program, *scope_params, since, *([until.isoformat()] if until else [])),
     ).fetchall()
     version = prompt_version(program)
     done = {(r[0], r[1]) for r in conn.execute(
@@ -366,11 +382,11 @@ def save_claims(conn: sqlite3.Connection, doc: SourceDoc, status: str, claims: l
             cur = conn.execute(
                 "INSERT INTO claims(article_url, claim_type, actor, action, target, location, event_date, "
                 "quantity, unit, attribution, quote, quote_start, source_field, valid, reject_reason, model, "
-                "prompt_version, extracted_at, program, kind, ladder) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "prompt_version, extracted_at, program, kind, ladder, background) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (doc.url, c.claim_type, c.actor, c.action, c.target, c.location, c.event_date, c.quantity,
                  c.unit, c.attribution, c.quote, c.quote_start, doc.field, int(c.valid), c.reject_reason,
-                 model, version, stamp, program, c.kind, c.ladder),
+                 model, version, stamp, program, c.kind, c.ladder, int(c.background)),
             )
             conn.executemany("INSERT OR IGNORE INTO claim_questions(claim_id, question_id) VALUES (?, ?)",
                              [(cur.lastrowid, q) for q in c.question_ids])
@@ -386,14 +402,14 @@ def save_claims(conn: sqlite3.Connection, doc: SourceDoc, status: str, claims: l
 
 
 def run_extraction(conn: sqlite3.Connection, *, days: int = 7, limit: int = 20, client=None,
-                   now: datetime | None = None, program: str = "P4") -> dict:
+                   now: datetime | None = None, program: str = "P4", until: date | None = None) -> dict:
     if client is None:
         from ..ai_client import make_client
 
         client = make_client("extraction", "fast")
     if client is None:
         return {"status": "no_model_configured"}
-    docs = pending_sources(conn, days=days, limit=limit, now=now, program=program)
+    docs = pending_sources(conn, days=days, limit=limit, now=now, program=program, until=until)
     totals = {"status": "ok", "articles": 0, "valid": 0, "rejected": 0, "failed": 0}
     for doc in docs:
         status, claims = extract_one(doc, client, program)
@@ -476,7 +492,7 @@ def claims_between(conn: sqlite3.Connection, start: date, end: date, *, include_
         SELECT c.id, c.claim_type, c.actor, c.action, c.target, c.location, c.event_date, c.quantity, c.unit,
                c.attribution, c.quote, c.source_field, c.valid, c.reject_reason, c.review_status,
                a.url, a.title, a.source_name, COALESCE(a.published_at, a.fetched_at),
-               c.program, c.kind, c.ladder
+               c.program, c.kind, c.ladder, c.background
         FROM claims c JOIN articles a ON a.url = c.article_url
         WHERE {' AND '.join(where)}
         ORDER BY COALESCE(c.event_date, a.published_at), c.id

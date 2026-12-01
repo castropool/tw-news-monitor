@@ -44,6 +44,7 @@ def validate(cfg: dict) -> dict:
         need(isinstance(r.get("min_support", 2), int), f"{pid}: min_support")
         need(isinstance(r.get("require_any", []), list), f"{pid}: require_any")
         need(isinstance(r.get("require_also", []), list), f"{pid}: require_also")
+        need(isinstance(r.get("topics", []), list), f"{pid}: topics")
     return cfg
 
 

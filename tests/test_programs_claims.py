@@ -112,3 +112,25 @@ def test_default_programs_are_all_six(db, monkeypatch):
     monkeypatch.delenv("PILOT_EXTRACTION_PROGRAMS", raising=False)
     out = cl.run_safe(db, client=Fake([c()]), now=NOW)
     assert set(out["programs"]) == {"P1", "P2", "P3", "P4", "P5", "P6"}
+
+
+def test_selection_prefers_strong_matches_and_respects_until(db):
+    from app.pilot.claims import pending_sources
+
+    db.save_articles([
+        Article(source_id="s", source_name="中央社", category="international", title="美國 國會 台灣 白宮 談判",
+                url="https://x/weak", published_at=datetime(2026, 11, 14, 11), fetched_at=datetime(2026, 11, 14, 11), position=1),
+        Article(source_id="s", source_name="中央社", category="international", title="台灣關係法 修正案 白宮",
+                url="https://x/strong", published_at=datetime(2026, 11, 13, 8), fetched_at=datetime(2026, 11, 13, 8), position=1),
+        Article(source_id="s", source_name="中央社", category="international", title="對台軍售 白宮 台灣 後續",
+                url="https://x/later", published_at=datetime(2026, 11, 20, 8), fetched_at=datetime(2026, 11, 20, 8), position=1),
+    ])
+    tagging.tag_range(db.conn, datetime(2026, 11, 12, tzinfo=timezone.utc), datetime(2026, 11, 21, tzinfo=timezone.utc), now=NOW)
+    urls = [d.url for d in pending_sources(db.conn, days=10, limit=10, now=datetime(2026, 11, 21, tzinfo=timezone.utc),
+                                           program="P1", until=date(2026, 11, 14))]
+    assert urls.index("https://x/strong") < urls.index("https://x/weak") and "https://x/later" not in urls
+
+
+def test_program_extraction_note_reaches_the_prompt():
+    assert "例行數據" in cl.system_prompt("P4") and "本课题的抽取说明" in cl.system_prompt("P4")
+    assert "本课题的抽取说明" not in cl.system_prompt("P1")

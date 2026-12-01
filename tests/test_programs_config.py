@@ -41,7 +41,10 @@ def test_validation_rejects_single_hypothesis_program():
     ("輝達黃仁勳：美國 中國 台灣 晶片需求強勁", None, "economy", set()),
     ("義大利 無人機 混合戰 國會議員 訪問團", None, "international", set()),
     ("白宮：美國 中國 台灣 晶片出口管制將調整", None, "international", {"P1", "P5"}),
-    ("AUKUS核潛艦合作進度超前 美軍 澳洲 演習", None, "military", {"P4"}),  # military → P4 only, not P3
+    ("AUKUS核潛艦合作進度超前 美軍 澳洲 演習", None, "military", set()),  # no Taiwan link: neither P3 nor P4
+    # First combined-report trial: military-category items that are not cross-strait security.
+    ("賴總統主持將官晉任 期勉打造更具實力及韌性的國軍", None, "military", set()),
+    ("共軍聯合戰備警巡 共機30架次 選前恫嚇", None, "military", {"P4"}),
     # Second server run: U.S.-China chip and summit stories without Taiwan are not P1.
     ("川普政府放寬輝達H20晶片對中國出口 白宮 美國", None, "international", set()),
     ("美中峰會 川普 習近平 貿易協議", None, "international", set()),
@@ -91,3 +94,10 @@ def test_retagging_drops_stale_rule_tags_but_keeps_lead_tags(tmp_path):
         db.conn.commit()
         tagging.tag_range(db.conn, datetime(2026, 11, 13, tzinfo=timezone.utc), NOW, now=NOW)
         assert tagging.programs_for(db.conn, "https://x/nv") == ["P5"]
+
+
+
+def test_election_topic_routes_to_p6():
+    title = "2026新竹縣長當選結果／終結藍營25年執政！鄭朝方宣布當選"
+    assert "P6" not in tagging.match(title, None, "politics")
+    assert tagging.match(title, None, "politics", topics={"election_2026_local"})["P6"] == ["topic:election_2026_local"]
