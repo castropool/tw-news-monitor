@@ -40,3 +40,26 @@ def test_notes_are_one_per_article_and_repeated_marks_collapse():
 def test_week_is_written_with_the_traditional_character():
     assert rp._tidy(" 本周與上周相比，兩周內 ") == "本週與上週相比，兩週內"
     assert rp._tidy("周邊海域") == "周邊海域"   # 周 as in 周邊 is left alone
+
+
+def test_high_confidence_needs_two_reports():
+    facts = [fact(1, "https://x/a"), fact(2, "https://x/a"), fact(3, "https://x/b")]
+    ch = rp.Chapter("P1", title="美方口徑未變", lead="導語。", sections=[
+        rp.Section("一篇報導", "外交部說美方政策不變〔1〕〔2〕。", "高"),
+        rp.Section("兩篇報導", "外交部說美方政策不變〔1〕〔3〕。", "高"),
+    ])
+    rp.check_chapter(ch, facts, WEEK)
+    assert ch.sections[0].notes == ["把握「高」只有 1 篇報導支撐：請降為「中」或補充依據"]
+    assert ch.sections[1].notes == []
+
+
+def test_overview_confidence_cannot_exceed_its_sources():
+    ov = rp.Overview(title="形勢判斷", paragraphs=[
+        rp.Paragraph("美方口徑未變。", ["P1-1"], "高"),
+        rp.Paragraph("美方口徑未變。", ["P1-1", "P1-2"], "高"),
+        rp.Paragraph("美方口徑未變。", ["P1-1"], "中"),
+    ])
+    refs = {"P1-1": "美方口徑未變。", "P1-2": "美方口徑未變。"}
+    rp.check_overview(ov, refs, WEEK, {"P1-1": "中", "P1-2": "高"})
+    assert ov.paragraphs[0].notes == ["把握「高」高於所引分論點的最高把握：請下調"]
+    assert ov.paragraphs[1].notes == [] and ov.paragraphs[2].notes == []

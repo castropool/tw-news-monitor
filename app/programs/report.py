@@ -181,6 +181,9 @@ def check_chapter(ch: Chapter, facts: list[dict], week: tuple[date, date]) -> No
             s.notes.append(f"防禦性表述過多 {hedges}：請直接下判斷")
         if s.confidence not in CONFIDENCE:
             s.notes.append("未標把握程度")
+        articles = {facts[n - 1].get("url") or f"fact:{n}" for n in cites if n in known}
+        if s.confidence == "高" and len(articles) < 2:
+            s.notes.append("把握「高」只有 1 篇報導支撐：請降為「中」或補充依據")
     frame = " ".join((ch.title, ch.lead, ch.watch))
     bad = _unverified(frame, every)
     if bad:
@@ -282,6 +285,10 @@ def render_chapter(index: int, ch: Chapter, facts: list[dict]) -> str:
 # ── overview ──────────────────────────────────────────────────────────
 
 
+def section_confidence(chapters: dict[str, Chapter]) -> dict[str, str | None]:
+    return {f"{pid}-{i}": s.confidence for pid, ch in chapters.items() for i, s in enumerate(ch.sections, 1)}
+
+
 def section_texts(chapters: dict[str, Chapter]) -> dict[str, str]:
     return {f"{pid}-{i}": f"{s.heading}。{_plain(s.body)}"
             for pid, ch in chapters.items() for i, s in enumerate(ch.sections, 1)}
@@ -314,13 +321,18 @@ def write_overview(client, chapters: dict[str, Chapter], items: list[dict], week
         if isinstance(raw, dict) and str(raw.get("text") or "").strip():
             ov.paragraphs.append(Paragraph(_tidy(raw["text"]), [str(r) for r in raw.get("refs") or []],
                                            str(raw.get("confidence") or "").strip() or None))
-    check_overview(ov, refs, week)
+    check_overview(ov, refs, week, section_confidence(chapters))
     return ov
 
 
-def check_overview(ov: Overview, refs: dict[str, str], week: tuple[date, date]) -> None:
+def check_overview(ov: Overview, refs: dict[str, str], week: tuple[date, date],
+                   confidences: dict[str, str | None] | None = None) -> None:
     dates = _week_numbers(week)
+    rank = {c: i for i, c in enumerate(reversed(CONFIDENCE))}   # 低 0, 中 1, 高 2
     for p in ov.paragraphs:
+        cited = [rank[c] for r in p.refs if (c := (confidences or {}).get(r)) in rank]
+        if confidences is not None and p.confidence in rank and cited and rank[p.confidence] > max(cited):
+            p.notes.append(f"把握「{p.confidence}」高於所引分論點的最高把握：請下調")
         missing = [r for r in p.refs if r not in refs]
         if missing:
             p.notes.append(f"引用不存在的分論點 {missing}")

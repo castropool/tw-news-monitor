@@ -29,7 +29,7 @@ OVERVIEW = {"title": "美方決定與島內立法同週推進",
             "paragraphs": [{"text": "美方軍售決定與立法院預算同週出現，對台安全議程由言轉行。", "refs": ["P3-1", "P6-1"],
                             "confidence": "中"}]}
 CHAPTER = {"title": "本週出現具約束力的正式決定", "lead": "本週有正式決定，分量重於一般表態。",
-           "sections": [{"heading": "正式決定已經作出", "body": "相關機關已作出正式決定〔1〕，後續仍看執行。", "confidence": "高"}],
+           "sections": [{"heading": "正式決定已經作出", "body": "相關機關已作出正式決定〔1〕，後續仍看執行。", "confidence": "中"}],
            "watch": "後續執行情況。"}
 
 
@@ -82,7 +82,7 @@ def test_report_is_argued_prose_and_the_apparatus_goes_to_the_worksheet(db):
     assert "## 總論：美方決定與島內立法同週推進" in md
     assert "美方軍售決定與立法院預算同週出現，對台安全議程由言轉行。（參見三、六；把握：中）" in md
     assert "## 三、美國與盟友防衛支持\n\n**本週出現具約束力的正式決定**\n\n本週有正式決定" in md
-    assert "**（一）正式決定已經作出。**相關機關已作出正式決定〔1〕，後續仍看執行。（把握：高）" in md
+    assert "**（一）正式決定已經作出。**相關機關已作出正式決定〔1〕，後續仍看執行。（把握：中）" in md
     assert "**走勢預判：**後續執行情況。" in md
     assert "注釋：\n〔1〕中央社《美國宣布對台軍售 DSCA 通知國會 台灣》，2026-11-27。https://x/p3" in md
     assert "## 二、賴政府國際空間\n\n（本週未見相關新進展。" in md
@@ -102,7 +102,7 @@ def test_report_is_argued_prose_and_the_apparatus_goes_to_the_worksheet(db):
 
 def test_chapter_and_overview_checks(db):
     chapter = {"title": "軍售規模達H2級別", "lead": "本週出現99億的交易。",
-               "sections": [{"heading": "軍售金額達20億美元", "body": "通知金額為20億美元〔1〕。", "confidence": "高"},
+               "sections": [{"heading": "軍售金額達20億美元", "body": "通知金額為20億美元〔1〕。", "confidence": "中"},
                             {"heading": "沒有依據", "body": "這段沒有任何引用。", "confidence": "中"},
                             {"heading": "數字不符", "body": "共涉及77項裝備〔1〕，見P3-Q2。", "confidence": "很高"},
                             {"heading": "引用不存在", "body": "另有決定〔5〕。", "confidence": "低"}]}
@@ -113,12 +113,12 @@ def test_chapter_and_overview_checks(db):
     d = cb.build(db.conn, END, client=Router(overview, chapter), now=NOW)
     md = d.markdown
     p3 = md[md.index("## 三、"):md.index("## 四、")]
-    assert "**（一）軍售金額達20億美元。**通知金額為20億美元〔1〕。（把握：高）\n\n" in p3   # passes every check
+    assert "**（一）軍售金額達20億美元。**通知金額為20億美元〔1〕。（把握：中）\n\n" in p3   # passes every check
     assert "⚠ 自動檢查：無事實依據：未標注〔n〕" in p3
     assert "⚠ 自動檢查：未核實數字 ['77']；含內部標記或術語 ['P3-Q2']；未標把握程度" in p3
     assert "⚠ 自動檢查：引用不存在的事實 [5]" in p3 and "〔?5〕" in p3
     assert "⚠ 自動檢查：標題、導語或走勢預判中的未核實數字 ['99']；標題、導語或走勢預判含內部標記或術語 ['H2']" in p3
-    assert "⚠ 自動檢查：未核實數字 ['99']" in md[:md.index("## 一、")]
+    assert "⚠ 自動檢查：把握「高」高於所引分論點的最高把握：請下調；未核實數字 ['99']" in md[:md.index("## 一、")]
     assert "引用不存在的分論點 ['P9-1']" in md and "無依據：未引用任何分論點" in md
     assert d.n_flagged >= 4 + 3   # at least P3: three failing points and the frame; three overview paragraphs
 
