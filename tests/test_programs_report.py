@@ -63,3 +63,10 @@ def test_overview_confidence_cannot_exceed_its_sources():
     rp.check_overview(ov, refs, WEEK, {"P1-1": "中", "P1-2": "高"})
     assert ov.paragraphs[0].notes == ["把握「高」高於所引分論點的最高把握：請下調"]
     assert ov.paragraphs[1].notes == [] and ov.paragraphs[2].notes == []
+
+
+def test_background_years_are_allowed_but_remembered_figures_are_not():
+    allowed = rp._week_numbers(WEEK)
+    assert rp._unverified("這為2028年總統大選與2028大選鋪路，1979年台灣關係法仍是基礎。", allowed) == []
+    assert rp._unverified("美方曾售台2000億元裝備、1999架次。", allowed) == ["1999", "2000"]
+    assert rp._unverified("約300億美元。", allowed) == ["300"]

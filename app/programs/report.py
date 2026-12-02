@@ -11,6 +11,7 @@ facts, which it cites inline as 〔n〕.  Checks in code, as for the worksheet:
 
 - each argued point cites at least one existing fact;
 - each number in it appears in the facts it cites (or the week's dates);
+  years may come from the writer's own background knowledge;
 - no internal labels or jargon (P1-Q2, H2, 證據階梯, 淨支持, 事實3, [3]);
 - a confidence level is given.
 
@@ -124,9 +125,19 @@ def _tidy(text) -> str:
     return WEEK_RE.sub("週", str(text or "").strip())
 
 
+# Years the writer may bring from its own knowledge as background (2028大選, 1979年);
+# a four-digit number followed by a unit (2000億, 1999架次) is still a figure to check.
+YEAR_RE = re.compile(r"(?<![\d.,])(?:19|20)\d{2}(?![\d.,％%億万萬千百元點点架艘人席票個个名件項项倍])")
+
+
 def _unverified(text: str, allowed: set[str]) -> list[str]:
-    # Digits inside internal labels (H2, P3-Q2) are reported as jargon, not as numbers.
-    return sorted({x for x in NUMBER_RE.findall(JARGON_RE.sub(" ", _plain(text))) if x not in allowed}, key=float)
+    """Numbers in the text that the cited material does not contain.
+
+    Digits inside internal labels (H2, P3-Q2) are reported as jargon, not as
+    numbers; years are allowed as background knowledge (decided 2026-12-03).
+    """
+    text = YEAR_RE.sub(" ", JARGON_RE.sub(" ", _plain(text)))
+    return sorted({x for x in NUMBER_RE.findall(text) if x not in allowed}, key=float)
 
 
 # ── one chapter ───────────────────────────────────────────────────────
