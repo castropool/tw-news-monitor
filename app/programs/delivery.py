@@ -34,6 +34,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import sqlite3
 from datetime import date, datetime, timedelta, timezone
 
@@ -160,7 +161,10 @@ def weekly_message(pid: str, week_end: date, text: str) -> str:
     if pid == "ALL":
         from .combined import TITLE
 
-        return f"{HEADER}{TITLE}（已經分析員核准）截至 {week_end}\n\n{text}"
+        # The draft's status line is for the analyst, not the readers.
+        body = "\n".join(line for line in text.splitlines() if not line.startswith("> 狀態："))
+        body = re.sub(r"\n{3,}", "\n\n", body).strip()
+        return f"{HEADER}{TITLE}（已經分析員核准）截至 {week_end}\n\n{body}"
     name = prog.program(pid)["name"]
     return f"{HEADER}{pid} {name} 週報（已經分析員核准）截至 {week_end}\n\n{text}"
 

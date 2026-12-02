@@ -310,7 +310,8 @@ def build_draft(conn: sqlite3.Connection, program: str, week_ending: date, *, cl
                 hidden_allegations=_hidden_allegations(conn, program, start, week_ending),
                 background=background, fact_stats=fact_stats)
     return Draft(start.isoformat(), week_ending.isoformat(), md, model, error, len(facts),
-                 sum(1 for j in judgments if j.notes), state=state, revisions=suggestions, program=program)
+                 sum(1 for j in judgments if j.notes), state=state, revisions=suggestions, program=program,
+                 facts=facts)
 
 
 def _hidden_allegations(conn, program: str, start: date, end: date) -> int:

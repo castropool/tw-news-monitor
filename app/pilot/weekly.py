@@ -254,6 +254,8 @@ class Draft:
     state: dict = field(default_factory=dict)
     revisions: list = field(default_factory=list)
     program: str = "P4"
+    facts: list = field(default_factory=list)   # the facts the draft rests on (not written to meta)
+    files: dict = field(default_factory=dict)   # extra files written beside draft.md, e.g. worksheet.md
 
 
 def tally_indicators(indicators: list[Indicator]) -> dict[str, dict[str, int]]:
@@ -436,6 +438,8 @@ def write_draft(draft: Draft, week_ending: date, *, force: bool = False, now: da
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "generated.md").write_text(draft.markdown, encoding="utf-8")
     (folder / "draft.md").write_text(draft.markdown, encoding="utf-8")
+    for name, text in draft.files.items():
+        (folder / name).write_text(text, encoding="utf-8")
     meta = {
         "program": draft.program, "week_start": draft.start, "week_end": draft.end, "status": "draft",
         "generated_at": (now or datetime.now(timezone.utc)).isoformat(), "model": draft.model,

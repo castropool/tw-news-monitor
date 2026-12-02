@@ -25,12 +25,21 @@ ARTICLES = {
 }
 
 
+OVERVIEW = {"title": "美方決定與島內立法同週推進",
+            "paragraphs": [{"text": "美方軍售決定與立法院預算同週出現，對台安全議程由言轉行。", "refs": ["P3-1", "P6-1"],
+                            "confidence": "中"}]}
+CHAPTER = {"title": "本週出現具約束力的正式決定", "lead": "本週有正式決定，分量重於一般表態。",
+           "sections": [{"heading": "正式決定已經作出", "body": "相關機關已作出正式決定〔1〕，後續仍看執行。", "confidence": "高"}],
+           "watch": "後續執行情況。"}
+
+
 class Router:
-    """Fake model: extraction, chapter drafts and the summary answer by prompt."""
+    """Fake model: extraction, worksheet judgments, chapters and the overview answer by prompt."""
     model = "deepseek-v4-pro"
 
-    def __init__(self, summary=None):
-        self.summary = summary if summary is not None else []
+    def __init__(self, overview=None, chapter=None):
+        self.overview = overview if overview is not None else OVERVIEW
+        self.chapter = chapter if chapter is not None else CHAPTER
         self.calls = []
 
     def analyze(self, system, user):
@@ -38,8 +47,10 @@ class Router:
         if "事实抽取" in system:
             url = next(u for u in ARTICLES if u in user)
             return {"status": "success", "claims": [ARTICLES[url][3]]}
-        if "跨课题总结" in system:
-            return {"status": "success", "summary": self.summary}
+        if "开篇「总论」" in system:
+            return {"status": "success", **self.overview}
+        if "一章" in system:
+            return {"status": "success", **self.chapter}
         payload = json.loads(user)
         if not payload["facts"]:
             return {"status": "success", "judgments": [], "matrix": []}
@@ -64,43 +75,66 @@ def db(tmp_path):
     d.close()
 
 
-def test_structure_overview_and_chapters(db):
-    d = cb.build(db.conn, END, client=Router([{"text": "美方軍售決定與立法院預算同週出現。", "refs": ["P3-1", "P6-1"],
-                                               "confidence": "中"}]), now=NOW)
+def test_report_is_argued_prose_and_the_apparatus_goes_to_the_worksheet(db):
+    d = cb.build(db.conn, END, client=Router(), now=NOW)
     md = d.markdown
-    assert md.startswith("# 六課題綜合研判週報（草稿）2026-11-23 至 2026-11-29")
-    for heading in ("## 跨課題總結", "## 本週概覽", "## 跨課題事件", "## P1 美國對台戰略運用", "## P4 台海安全與突發情勢",
-                    "## P6 國內政治動態"):
-        assert heading in md
-    assert "1. 美方軍售決定與立法院預算同週出現。 [P3-1][P6-1]（把握：中）" in md
-    assert "| P3 美國與盟友防衛支持 | 1 | 正式決定 |" in md
-    assert "H1 支持實質升級並制度化（淨支持 +1）" in md
-    assert "### 一、研判要點" in md and "\n# 美國與盟友" not in md  # chapter headings demoted, titles dropped
-    assert "共機架次" not in md
+    assert md.startswith("# 六課題綜合研判週報\n\n**2026年11月23日至11月29日**")
+    assert "## 總論：美方決定與島內立法同週推進" in md
+    assert "美方軍售決定與立法院預算同週出現，對台安全議程由言轉行。（參見三、六；把握：中）" in md
+    assert "## 三、美國與盟友防衛支持\n\n**本週出現具約束力的正式決定**\n\n本週有正式決定" in md
+    assert "**（一）正式決定已經作出。**相關機關已作出正式決定〔1〕，後續仍看執行。（把握：高）" in md
+    assert "**下階段關注：**後續執行情況。" in md
+    assert "注釋：\n〔1〕中央社《美國宣布對台軍售 DSCA 通知國會 台灣》，2026-11-27。https://x/p3" in md
+    assert "## 二、賴政府國際空間\n\n（本週未見相關新進展。" in md
+    for internal in ("證據階梯", "淨支持", "P3-Q2", "### 一、研判要點", "⚠"):
+        assert internal not in md
+    ws = d.files["worksheet.md"]
+    assert ws.startswith("# 六課題綜合研判週報・工作底稿 2026-11-23 至 2026-11-29")
+    for heading in ("## 本週概覽", "## 跨課題報導", "## P1 美國對台戰略運用", "## P6 國內政治動態", "### 一、研判要點"):
+        assert heading in ws
+    assert "| P3 美國與盟友防衛支持 | 1 | 正式決定 |" in ws
+    assert "H1 支持實質升級並制度化（淨支持 +1）" in ws
+    assert "共機架次" not in md + ws
     assert d.program == "ALL" and set(d.state["programs"]) == {"P1", "P2", "P3", "P4", "P5", "P6"}
+    assert d.state["report"]["P3"]["sections"][0]["heading"] == "正式決定已經作出"
+    assert d.n_flagged == 0
 
 
-def test_summary_checks(db):
-    d = cb.build(db.conn, END, client=Router([
+def test_chapter_and_overview_checks(db):
+    chapter = {"title": "軍售規模達H2級別", "lead": "本週出現99億的交易。",
+               "sections": [{"heading": "軍售金額達20億美元", "body": "通知金額為20億美元〔1〕。", "confidence": "高"},
+                            {"heading": "沒有依據", "body": "這段沒有任何引用。", "confidence": "中"},
+                            {"heading": "數字不符", "body": "共涉及77項裝備〔1〕，見P3-Q2。", "confidence": "很高"},
+                            {"heading": "引用不存在", "body": "另有決定〔5〕。", "confidence": "低"}]}
+    overview = {"title": "形勢總判斷", "paragraphs": [
         {"text": "軍售金額達99億。", "refs": ["P3-1"], "confidence": "高"},
         {"text": "跨課題連動。", "refs": ["P9-1"], "confidence": "低"},
-        {"text": "沒有依據的總結。", "refs": [], "confidence": "中"},
-    ]), now=NOW)
+        {"text": "沒有依據的總論。", "refs": [], "confidence": "中"}]}
+    d = cb.build(db.conn, END, client=Router(overview, chapter), now=NOW)
     md = d.markdown
-    assert "⚠ 自動檢查：未核實數字 ['99']" in md
-    assert "引用不存在的要點 ['P9-1']" in md and "無依據：未引用任何課題要點" in md
-    assert d.n_flagged >= 3
+    p3 = md[md.index("## 三、"):md.index("## 四、")]
+    assert "**（一）軍售金額達20億美元。**通知金額為20億美元〔1〕。（把握：高）\n\n" in p3   # passes every check
+    assert "⚠ 自動檢查：無事實依據：未標注〔n〕" in p3
+    assert "⚠ 自動檢查：未核實數字 ['77']；含內部標記或術語 ['P3-Q2']；未標把握程度" in p3
+    assert "⚠ 自動檢查：引用不存在的事實 [5]" in p3 and "〔?5〕" in p3
+    assert "⚠ 自動檢查：標題、導語或關注事項中的未核實數字 ['99']；標題、導語或關注事項含內部標記或術語 ['H2']" in p3
+    assert "⚠ 自動檢查：未核實數字 ['99']" in md[:md.index("## 一、")]
+    assert "引用不存在的分論點 ['P9-1']" in md and "無依據：未引用任何分論點" in md
+    assert d.n_flagged >= 4 + 3   # at least P3: three failing points and the frame; three overview paragraphs
 
 
 def test_no_model_still_builds_every_chapter(db):
     d = cb.build(db.conn, END, use_llm=False, now=NOW)
-    assert "（未生成：以 --no-llm 產生。）" in d.markdown and d.markdown.count("### 一、研判要點") == 6
+    assert "（總論未生成：以 --no-llm 產生。）" in d.markdown
+    assert "## 三、美國與盟友防衛支持\n\n（本章正文未生成：以 --no-llm 產生。" in d.markdown
+    assert d.files["worksheet.md"].count("### 一、研判要點") == 6
 
 
 def test_files_approval_and_per_program_revisions(db):
-    d1 = cb.build(db.conn, END, client=Router([{"text": "總結。", "refs": ["P3-1"], "confidence": "中"}]), now=NOW)
+    d1 = cb.build(db.conn, END, client=Router(), now=NOW)
     folder = pw.write_draft(d1, END, now=NOW)
     assert folder.parent.name == "all"
+    assert (folder / "worksheet.md").read_text(encoding="utf-8") == d1.files["worksheet.md"]
     assert pw.decide(END, "approved", "analyst", now=NOW, program="ALL")["status"] == "approved"
     # Next week: the P3 fact cited by last week's approved P3 judgment is rejected.
     p3_claim = pw.read_meta(END, "ALL")["programs"]["P3"]["fact_claim_ids"][0]

@@ -1,30 +1,31 @@
 """Combined weekly report: all six research programs in one document.
 
-Decided 2026-12-02 (design doc): one weekly report, a cross-program summary
-first, then one chapter per program (P1–P6).  Built on events, statements,
-decisions and the evidence ladder; PLA sortie counts are not part of it.
+Decided 2026-12-02 (design doc): one weekly report covering the six programs.
+Revised 2026-12-03 after the third trial: the report is an argued text,
+judgment first and facts as support, in plain concise prose; the analytical
+apparatus moved to a worksheet beside it.
 
-Structure:
+Two files per week, under ``ASSESSMENT_ROOT``/all/<week end>/:
 
-1. **跨課題總結**: 3–6 points written by the strong-tier model from the six
-   chapters' key judgments; each must cite the chapter judgments it rests on
-   (refs such as P3-2) and any number must appear in what it cites.
-   Failing points are marked ⚠ and block approval, like everywhere else.
-2. **本週概覽**: a table computed in code: facts per program, highest
-   evidence-ladder stage reached, questions whose stage rose above the
-   previous four weeks, the best-supported hypothesis, warnings, open
-   revision suggestions.
-3. **跨課題事件**: articles tagged to two or more programs this week.
-4. **Chapters P1–P6**: each program's weekly draft (``programs.weekly``),
-   headings shifted one level.
+- ``draft.md`` — the report (what the analyst edits, approves and sends):
+  **總論** (overview across programs, ``prompts/report_overview.md``), then one
+  chapter per program (``prompts/report_chapter.md``): a one-line judgment as
+  title, a lead, two to four argued points citing facts as 〔n〕, what to
+  watch next, and notes listing the cited reports.  See ``programs.report``.
+- ``worksheet.md`` — for the analyst only: overview table (facts, highest
+  evidence stage, rising questions, best-supported hypothesis), articles
+  spanning programs, and each program's full worksheet (key judgments,
+  evidence ladder, hypothesis matrix, facts by question, gaps, sources,
+  revision suggestions) from ``programs.weekly``.
 
-Revision suggestions compare each program with its part of the last approved
-combined report and are numbered across the whole document.  Files and
-approval work as for single programs, under ``ASSESSMENT_ROOT``/all.
+Automatic checks mark failing points with ⚠, which blocks approval.  Revision
+suggestions compare each program with its part of the last approved combined
+report, are numbered across the whole document, and must be decided before
+approval.
 
 CLI::
 
-    python -m app.programs.combined generate [--week-ending 2026-11-29] [--no-llm] [--force]
+    python -m app.programs.combined generate [--week-ending 2026-11-29] [--no-llm] [--force] [--extract N]
     python -m app.programs.combined approve  --week-ending 2026-11-29 --reviewer NAME
     python -m app.programs.combined revision --week-ending 2026-11-29 --id 3 accept --reviewer NAME
     python -m app.programs.combined status
@@ -34,35 +35,22 @@ from __future__ import annotations
 
 import argparse
 import json
-import re
 import sqlite3
 import sys
-from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
-from pathlib import Path
 
 from .. import programs as prog
 from ..pilot import claims as cl
 from ..pilot import revisions as pilot_revisions
 from ..pilot.weekly import (
-    CONFIDENCE, NUMBER_RE, Draft, assessment_dir, decide, decide_revision, strip_references, write_draft,
+    Draft, assessment_dir, decide, decide_revision, write_draft,
 )
+from . import report as rp
 from . import tagging
 from . import weekly as gw
 
 PROGRAM = "ALL"
 TITLE = "六課題綜合研判週報"
-PROMPT_PATH = Path(__file__).resolve().parents[2] / "prompts" / "weekly_summary.md"
-REF_RE = re.compile(r"P\d-\d+")
-
-
-@dataclass(slots=True)
-class SummaryPoint:
-    text: str
-    refs: list[str]
-    confidence: str | None
-    notes: list[str] = field(default_factory=list)
-
 
 def leading_hypothesis(tally: dict, hypotheses: dict) -> str:
     if not tally:
@@ -123,26 +111,6 @@ def cross_program_items(conn: sqlite3.Connection, start: date, end: date, limit:
     return [{"title": t, "source": s, "url": u, "programs": sorted(p.split(","))} for t, s, u, p in rows]
 
 
-def check_summary(points: list[SummaryPoint], chapter_judgments: dict[str, str], week: tuple[date, date]) -> None:
-    days = [(week[0] + timedelta(days=i)).isoformat() for i in range((week[1] - week[0]).days + 1)]
-    day_numbers = set(NUMBER_RE.findall(" ".join(days))) | {str(int(x)) for x in NUMBER_RE.findall(" ".join(days))}
-    for p in points:
-        missing = [r for r in p.refs if r not in chapter_judgments]
-        if missing:
-            p.notes.append(f"引用不存在的要點 {missing}")
-        if not p.refs:
-            p.notes.append("無依據：未引用任何課題要點")
-        allowed = set(day_numbers)
-        for r in p.refs:
-            allowed |= set(NUMBER_RE.findall(chapter_judgments.get(r, "")))
-        text = REF_RE.sub(" ", strip_references(p.text))
-        unverified = sorted({x for x in NUMBER_RE.findall(text) if x not in allowed}, key=float)
-        if unverified:
-            p.notes.append(f"未核實數字 {unverified}")
-        if p.confidence not in CONFIDENCE:
-            p.notes.append("未標把握程度")
-
-
 def build(conn: sqlite3.Connection, week_ending: date, *, client=None, use_llm: bool = True,
           now: datetime | None = None) -> Draft:
     now = now or datetime.now(timezone.utc)
@@ -165,76 +133,76 @@ def build(conn: sqlite3.Connection, week_ending: date, *, client=None, use_llm: 
                                        now=now, previous=prev_part, revision_start=next_revision)
         next_revision += len(chapters[pid].revisions)
 
-    chapter_judgments = {
-        f"{pid}-{i}": j["text"]
-        for pid, d in chapters.items() for i, j in enumerate(d.state.get("judgments") or [], 1)
-    }
+    week = (start, week_ending)
     items = cross_program_items(conn, start, week_ending)
-
-    points: list[SummaryPoint] = []
-    error = None
-    if not use_llm:
-        error = "以 --no-llm 產生"
-    elif client is None:
-        error = "未配置模型"
-    elif not chapter_judgments:
-        error = "各課題本週均無研判要點"
-    else:
-        payload = {
-            "week": [start.isoformat(), week_ending.isoformat()],
-            "programs": [
-                {"id": pid, "name": prog.program(pid)["name"],
-                 "judgments": [{"ref": f"{pid}-{i}", "text": j["text"], "confidence": j.get("confidence")}
-                               for i, j in enumerate(d.state.get("judgments") or [], 1)],
-                 "hypothesis_tally": d.state.get("tally") or {},
-                 "ladder_climbs": d.state.get("ladder_climbs") or []}
-                for pid, d in chapters.items()
-            ],
-            "cross_program_items": [{"title": i["title"], "programs": i["programs"]} for i in items],
-        }
-        result = client.analyze(PROMPT_PATH.read_text(encoding="utf-8"), json.dumps(payload, ensure_ascii=False))
-        if result.get("status") != "success":
-            error = str(result.get("error") or "error")
+    prose: dict[str, rp.Chapter] = {}
+    for pid, d in chapters.items():
+        if not use_llm and d.facts:
+            prose[pid] = rp.Chapter(pid, error="以 --no-llm 產生")
         else:
-            for raw in result.get("summary") or []:
-                if isinstance(raw, dict) and str(raw.get("text") or "").strip():
-                    points.append(SummaryPoint(str(raw["text"]).strip(), [str(r) for r in raw.get("refs") or []],
-                                               str(raw.get("confidence") or "").strip() or None))
-            check_summary(points, chapter_judgments, (start, week_ending))
+            prose[pid] = rp.write_chapter(client if use_llm else None, pid, d, week)
+    overview = rp.write_overview(client, prose, items, week) if use_llm else rp.Overview(error="以 --no-llm 產生")
 
     revisions = [r for d in chapters.values() for r in d.revisions]
     for pid, d in chapters.items():
         for r in d.revisions:
             if not r["text"].startswith(f"[{pid}]"):
                 r["text"] = f"[{pid}] {r['text']}"
-    md = render(start, week_ending, chapters, points, items, labels, error=error,
-                model=getattr(client, "model", None) if use_llm else None, now=now)
-    flagged = sum(d.n_flagged for d in chapters.values()) + sum(1 for p in points if p.notes)
-    state = {"programs": {pid: d.state for pid, d in chapters.items()},
-             "summary": [{"text": p.text, "refs": p.refs, "confidence": p.confidence} for p in points]}
-    return Draft(start.isoformat(), week_ending.isoformat(), md, getattr(client, "model", None) if use_llm else None,
-                 error, sum(d.n_facts for d in chapters.values()), flagged, state=state, revisions=revisions,
-                 program=PROGRAM)
+    model = getattr(client, "model", None) if use_llm else None
+    md = render_report(start, week_ending, overview, prose, chapters, model=model, now=now,
+                       open_revisions=len(revisions))
+    worksheet = render(start, week_ending, chapters, items, labels, model=model, now=now)
+    flagged = (sum(ch.n_flagged for ch in prose.values()) + sum(1 for p in overview.paragraphs if p.notes)
+               + (1 if overview.notes else 0))
+    state = {
+        "programs": {pid: d.state for pid, d in chapters.items()},
+        "overview": {"title": overview.title, "error": overview.error,
+                     "paragraphs": [{"text": p.text, "refs": p.refs, "confidence": p.confidence}
+                                    for p in overview.paragraphs]},
+        "report": {pid: {"title": ch.title, "lead": ch.lead, "watch": ch.watch, "error": ch.error,
+                         "sections": [{"heading": s.heading, "body": s.body, "confidence": s.confidence}
+                                      for s in ch.sections]}
+                   for pid, ch in prose.items()},
+    }
+    error = overview.error if overview.error and overview.error != "各章均無分論點" else None
+    return Draft(start.isoformat(), week_ending.isoformat(), md, model, error,
+                 sum(d.n_facts for d in chapters.values()), flagged, state=state, revisions=revisions,
+                 program=PROGRAM, files={"worksheet.md": worksheet})
 
 
-def render(start, end, chapters, points, items, labels, *, error, model, now) -> str:
+def _period(start: date, end: date) -> str:
+    tail = f"{end.year}年{end.month}月{end.day}日" if end.year != start.year else f"{end.month}月{end.day}日"
+    return f"{start.year}年{start.month}月{start.day}日至{tail}"
+
+
+def render_report(start, end, overview, prose, chapters, *, model, now, open_revisions=0) -> str:
+    stamp = now.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M")
+    pending = f"本週另有 {open_revisions} 條修訂建議待決（見工作底稿）。" if open_revisions else ""
     L = [
-        f"# {TITLE}（草稿）{start} 至 {end}",
+        f"# {TITLE}",
         "",
-        f"> 狀態：草稿，待分析員審核。生成於 {now.astimezone(timezone.utc).strftime('%Y-%m-%d %H:%M')} UTC；"
-        f"模型：{model or '未使用'}。本稿只使用系統已存資料，各章事實均附原文引文與出處。",
+        f"**{_period(start, end)}**",
         "",
-        "## 跨課題總結",
+        f"> 狀態：草稿，待分析員審核。生成於 {stamp} UTC；模型：{model or '未使用'}。"
+        f"正文只使用系統已存資料，判斷所依據的報導列於各章注釋；逐條事實、證據階段與假設比較見同一資料夾的工作底稿 worksheet.md。{pending}",
         "",
+        rp.render_overview(overview),
     ]
-    if error:
-        L.append(f"（未生成：{error}。）")
-    for i, p in enumerate(points, 1):
-        refs = "".join(f"[{r}]" for r in p.refs)
-        L.append(f"{i}. {p.text} {refs}（把握：{p.confidence or '未標'}）")
-        if p.notes:
-            L.append(f"   - ⚠ 自動檢查：{'；'.join(p.notes)}")
-    L += ["", "> 方括號中的 P3-2 等編號，指該課題章節「研判要點」的第 2 條。", "", "## 本週概覽", "",
+    for i, pid in enumerate(prog.PROGRAM_IDS, 1):
+        L += ["", rp.render_chapter(i, prose[pid], chapters[pid].facts)]
+    return "\n".join(L).rstrip() + "\n"
+
+
+def render(start, end, chapters, items, labels, *, model, now) -> str:
+    """The analyst's worksheet (worksheet.md); its ⚠ notes are for checking and do not block approval."""
+    L = [
+        f"# {TITLE}・工作底稿 {start} 至 {end}",
+        "",
+        f"> 供分析員核對，不發送。生成於 {now.astimezone(timezone.utc).strftime('%Y-%m-%d %H:%M')} UTC；"
+        f"模型：{model or '未使用'}。各章事實均附原文引文與出處；正文見同一資料夾的 draft.md。",
+        "",
+        "## 本週概覽",
+        "",
           "| 課題 | 本週事實 | 最高證據階段 | 證據階梯上升的問題 | 最被支持的假設 | ⚠ | 待決修訂 |",
           "|---|---|---|---|---|---|---|"]
     for pid, d in chapters.items():
@@ -243,7 +211,7 @@ def render(start, end, chapters, points, items, labels, *, error, model, now) ->
         L.append(f"| {pid} {cfg['name']} | {d.n_facts} | {_top_stage(d.state.get('ladder_top') or {}, labels)} | "
                  f"{climbs} | {leading_hypothesis(d.state.get('tally') or {}, cfg['hypotheses'])} | "
                  f"{d.n_flagged} | {len(d.revisions)} |")
-    L += ["", "## 跨課題事件", ""]
+    L += ["", "## 跨課題報導", ""]
     L += [f"- [{'、'.join(i['programs'])}] {i['title']}（{i['source']}）{i['url']}" for i in items] or ["- 本週無同時屬於兩個以上課題的報導。"]
     for pid, d in chapters.items():
         L += ["", f"## {pid} {prog.program(pid)['name']}", "", _demote(d.markdown)]
@@ -315,8 +283,8 @@ def main(argv: list[str] | None = None) -> int:
                 print(topup_extraction(db.conn, week_ending, args.extract))
             draft = build(db.conn, week_ending, use_llm=not args.no_llm)
         folder = write_draft(draft, week_ending, force=args.force)
-        print(f"Draft written: {folder / 'draft.md'}  (facts={draft.n_facts}, flagged={draft.n_flagged}, "
-              f"revisions={len(draft.revisions)}{', summary not generated: ' + draft.judgment_error if draft.judgment_error else ''})")
+        print(f"Draft written: {folder / 'draft.md'}  worksheet: {folder / 'worksheet.md'}  (facts={draft.n_facts}, flagged={draft.n_flagged}, "
+              f"revisions={len(draft.revisions)}{', overview not generated: ' + draft.judgment_error if draft.judgment_error else ''})")
         return 0
     if args.cmd == "revision":
         r = decide_revision(week_ending, args.id, "accepted" if args.decision == "accept" else "dismissed",

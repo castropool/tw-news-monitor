@@ -144,4 +144,6 @@ def test_sunday_draft_is_the_combined_report_by_default(db, delivering, monkeypa
     pw.decide(saturday, "approved", "analyst", program="ALL")
     out = dl.run(db, now=at_taipei(sunday, 10), notifier=rec)
     assert f"weekly:ALL:{saturday}" in out["sent"]
-    assert any("六課題綜合研判週報（已經分析員核准）" in m for m in rec.messages)
+    sent = next(m for m in rec.messages if "六課題綜合研判週報（已經分析員核准）" in m)
+    assert "> 狀態：" not in sent and "## 總論" in sent      # the analyst's status line is not sent
+    assert "・工作底稿" not in sent and "### 一、研判要點" not in sent   # nor the worksheet
