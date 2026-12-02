@@ -133,4 +133,7 @@ def test_selection_prefers_strong_matches_and_respects_until(db):
 
 def test_program_extraction_note_reaches_the_prompt():
     assert "例行數據" in cl.system_prompt("P4") and "本课题的抽取说明" in cl.system_prompt("P4")
-    assert "本课题的抽取说明" not in cl.system_prompt("P1")
+    assert "台灣自己的國防建設" in cl.system_prompt("P1") and "解放軍的行動屬 P4" in cl.system_prompt("P3")
+    assert "各行政區得票率" in cl.system_prompt("P6") and "本课题的抽取说明" not in cl.system_prompt("P2")
+    assert "行動，以及" in cl.system_prompt("P1")  # YAML line folds leave no space between Chinese characters
+

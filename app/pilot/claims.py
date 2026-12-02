@@ -67,7 +67,8 @@ def system_prompt(program: str = "P4") -> str:
 
     cfg = program_cfg(program)
     questions = "\n".join(f"- {q['id']} {q['text']}" for q in cfg["questions"])
-    note = str(cfg.get("extraction_note") or "").strip()
+    # YAML folds a long note's lines with spaces; Chinese text needs none.
+    note = re.sub(r"(?<=[^\x00-\x7f])\s+(?=[^\x00-\x7f])", "", str(cfg.get("extraction_note") or "").strip())
     return GENERIC_PROMPT_PATH.read_text(encoding="utf-8").format(
         program_name=f"{program} {cfg['name']}", program_id=program, questions=questions,
         extraction_note=f"本课题的抽取说明：{note}" if note else "")
@@ -491,7 +492,7 @@ def claims_between(conn: sqlite3.Connection, start: date, end: date, *, include_
         f"""
         SELECT c.id, c.claim_type, c.actor, c.action, c.target, c.location, c.event_date, c.quantity, c.unit,
                c.attribution, c.quote, c.source_field, c.valid, c.reject_reason, c.review_status,
-               a.url, a.title, a.source_name, COALESCE(a.published_at, a.fetched_at),
+               a.url, a.title, a.source_name, COALESCE(a.published_at, a.fetched_at) AS article_date,
                c.program, c.kind, c.ladder, c.background
         FROM claims c JOIN articles a ON a.url = c.article_url
         WHERE {' AND '.join(where)}

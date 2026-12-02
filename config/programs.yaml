@@ -40,6 +40,10 @@ programs:
       require_any: [白宮, 國務院, 國務卿, 國會, 參議院, 眾議院, 國安會, 美國政府, 美方, 川普, 總統川普, 拜登]
       # Every P1 match, strong terms included, must also involve Taiwan (keeps out U.S.-China chip stories).
       require_also: [台灣, 臺灣, 台海, 臺海, 對台, 涉台, 台美, 美台, 賴清德]
+    extraction_note: >-
+      本課題追蹤美國政府（白宮、國務院、國防部、國會、國安機構）與川普等美方人物的決定、表態與行動，
+      以及台北對美方決定的直接回應。台灣自己的國防建設（例如國軍自製系統、國軍人事）、中國的行動、
+      學者對台灣內政的評論都不屬本課題，除非文中寫明是美方的決定或要求。
     questions:
       - id: P1-Q1
         text: 台灣在美國對中政策中的排序是否改變（口頭 vs 經費）？
@@ -94,6 +98,10 @@ programs:
       min_support: 2
       # Support matches also need a Taiwan link (keeps out AUKUS or other stories that never mention Taiwan).
       require_any: [台灣, 臺灣, 台海, 臺海, 對台, 國軍, 台美, 美台, 第一島鏈]
+    extraction_note: >-
+      本課題追蹤美國與日本、菲律賓、澳洲、歐洲等盟友對台灣防衛的支持：軍售與交付、訓練、部署、
+      盟國演習與表態、盟國之間的協調。解放軍的行動屬 P4，不要抽到本課題；台灣自己的國防建設
+      只有在涉及美國或盟友的參與（例如對台軍售、共同訓練、系統整合）時才抽取。
     questions:
       - id: P3-Q1
         text: 援助重點是否改變（大型平台 vs 不對稱、訓練、後勤）？
@@ -180,6 +188,10 @@ programs:
       strong: [立法院表決, 三讀, 黨團協商, 罷免, 不分區, 黨主席, 中常會, 中執會, 藍白合作, 人事任命]
       support: [民進黨, 國民黨, 民眾黨, 立法院, 行政院, 總統府, 黨團, 提名, 初選, 覆議]
       min_support: 2
+    extraction_note: >-
+      選舉結果只抽取對結盟與權力結構有意義的事實：各黨整體得失（縣市長與議員席次、翻轉的縣市）、
+      關鍵或意外的選區結果、黨主席與黨內要角的表態與去留、選後的合作或分裂。同一結果只抽一次；
+      不要抽取各行政區得票率、投票率、選舉人數、逐一「自行宣布當選」或候選人掃街拜票等細節。
     questions:
       - id: P6-Q1
         text: 民進黨內權力如何分配（任命、提名、黨職）？

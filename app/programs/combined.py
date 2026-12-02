@@ -42,6 +42,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 from .. import programs as prog
+from ..pilot import claims as cl
 from ..pilot import revisions as pilot_revisions
 from ..pilot.weekly import (
     CONFIDENCE, NUMBER_RE, Draft, assessment_dir, decide, decide_revision, strip_references, write_draft,
@@ -92,6 +93,25 @@ def _demote(markdown: str) -> str:
 
 
 def cross_program_items(conn: sqlite3.Connection, start: date, end: date, limit: int = 12) -> list[dict]:
+    """Articles that bear on two or more programs this week.
+
+    Articles whose extracted facts (current, not background) fall under two or
+    more programs come first; only when no article has such facts does the
+    list fall back to keyword tags, which over-match (e.g. promotion ceremonies).
+    """
+    by_url: dict[str, dict] = {}
+    for f in cl.claims_between(conn, start, end, program=None):
+        if f.get("background") or f.get("ladder") is None:
+            continue
+        item = by_url.setdefault(f["url"], {"title": f["title"], "source": f["source_name"], "url": f["url"],
+                                             "programs": set(), "date": f.get("article_date") or ""})
+        item["programs"].add(f["program"])
+    shared = [i for i in by_url.values() if len(i["programs"]) >= 2]
+    if shared:
+        shared.sort(key=lambda i: i["date"], reverse=True)
+        shared.sort(key=lambda i: len(i["programs"]), reverse=True)
+        return [{"title": i["title"], "source": i["source"], "url": i["url"], "programs": sorted(i["programs"])}
+                for i in shared[:limit]]
     tagging.ensure_table(conn)
     rows = conn.execute(
         "SELECT a.title, a.source_name, a.url, GROUP_CONCAT(t.program) FROM program_tags t "

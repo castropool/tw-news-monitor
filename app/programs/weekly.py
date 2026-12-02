@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sqlite3
 import sys
 from dataclasses import dataclass
@@ -51,6 +52,9 @@ RATINGS = {"+": "支持", "-": "削弱", "0": "無關"}
 
 MAX_FACTS = 40
 MAX_BACKGROUND = 10
+# At most this many facts per actor, day and evidence stage (e.g. one mayor's
+# win reported a dozen ways on election night); the rest are counted, not listed.
+MAX_PER_ACTOR_DAY = 3
 
 
 def _norm_text(text: str | None) -> str:
@@ -68,9 +72,10 @@ def select_facts(all_facts: list[dict], links: dict[int, list[str]]) -> tuple[li
     - background facts (history, past statistics) go to a separate list;
     - the same fact reported by several outlets is merged into one, with the
       number of sources; merged facts keep all their question links;
+    - at most ``MAX_PER_ACTOR_DAY`` facts per actor, day and ladder stage;
     - at most ``MAX_FACTS`` are kept, highest ladder stage and confirmed first.
     """
-    stats = {"old_format": 0, "merged": 0, "overflow": 0, "background": 0}
+    stats = {"old_format": 0, "merged": 0, "repetitive": 0, "overflow": 0, "background": 0}
     usable = []
     for f in all_facts:
         if f.get("ladder") is None:
@@ -85,6 +90,7 @@ def select_facts(all_facts: list[dict], links: dict[int, list[str]]) -> tuple[li
 
     kept: list[dict] = []
     owner: dict[str, dict] = {}
+    per_actor: dict[str, int] = {}
     for f in current:
         keys = [k for k in (
             "q:" + _norm_text(f.get("quote")),
@@ -99,6 +105,12 @@ def select_facts(all_facts: list[dict], links: dict[int, list[str]]) -> tuple[li
                     links[hit["id"]].append(q)
             stats["merged"] += 1
             continue
+        actor_key = "|".join((_actor_key(f.get("actor")), f.get("event_date") or "", f.get("ladder") or ""))
+        if _actor_key(f.get("actor")):
+            per_actor[actor_key] = per_actor.get(actor_key, 0) + 1
+            if per_actor[actor_key] > MAX_PER_ACTOR_DAY:
+                stats["repetitive"] += 1
+                continue
         f = dict(f, sources={f.get("source_name") or ""})
         kept.append(f)
         for k in keys:
@@ -111,6 +123,15 @@ def select_facts(all_facts: list[dict], links: dict[int, list[str]]) -> tuple[li
             seen_bg.add(key)
             bg.append(f)
     return kept[:MAX_FACTS], bg[:MAX_BACKGROUND], stats
+
+
+def _actor_key(actor: str | None) -> str:
+    """Actor name for counting: punctuation and a leading 台灣/臺灣 dropped (臺灣民眾黨 = 民眾黨)."""
+    key = _norm_text(re.sub(r"[（(].*?[)）]", "", actor or ""))
+    for prefix in ("臺灣", "台灣"):
+        if key.startswith(prefix) and len(key) > len(prefix) + 1:
+            key = key[len(prefix):]
+    return key
 
 
 def _ladder_rank(stage: str | None) -> int:
@@ -366,6 +387,8 @@ def render(program, cfg, labels, start, end, ladder_md, judgments, matrix, tally
         gaps.append(f"{hidden_allegations} 則未經確認的指控／傳聞未列入（須分析員確認後才會出現）")
     if fact_stats.get("merged"):
         gaps.append(f"{fact_stats['merged']} 則重複報導已合併到同一事實")
+    if fact_stats.get("repetitive"):
+        gaps.append(f"{fact_stats['repetitive']} 則同一主體同日同階段的重複細節未列出（每組上限 {MAX_PER_ACTOR_DAY} 則）")
     if fact_stats.get("overflow"):
         gaps.append(f"另有 {fact_stats['overflow']} 則較次要的事實未列出（每章上限 {MAX_FACTS} 則）")
     if fact_stats.get("old_format"):

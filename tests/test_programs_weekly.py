@@ -158,11 +158,22 @@ def test_select_facts_drops_old_format_separates_background_and_merges():
     assert [f["id"] for f in kept] == [6, 4, 3]                # highest stage/confirmed first, rhetoric last
     assert kept[1]["sources"] == {"中央社", "自由時報"} and links[4] == ["P3-Q1", "P3-Q2"]
     assert [f["id"] for f in bg] == [2]
-    assert stats == {"old_format": 1, "merged": 1, "overflow": 0, "background": 1}
+    assert stats == {"old_format": 1, "merged": 1, "repetitive": 0, "overflow": 0, "background": 1}
+
+
+def test_select_facts_limits_repeated_details_of_one_actor():
+    # Election night: one party's result reported many ways, under slightly different actor names.
+    facts = [_fact(i, actor=name, ladder="effect", event_date="2026-11-28")
+             for i, name in enumerate(["民眾黨", "臺灣民眾黨", "民眾黨（黨部）", "民眾黨", "民眾黨"], start=1)]
+    facts.append(_fact(9, actor="民眾黨", ladder="effect", event_date="2026-11-27"))   # another day: kept
+    facts.append(_fact(10, actor="國民黨", ladder="effect", event_date="2026-11-28"))  # another actor: kept
+    kept, _, stats = gw.select_facts(facts, {})
+    assert len(kept) == gw.MAX_PER_ACTOR_DAY + 2 and stats["repetitive"] == 2
+    assert gw._actor_key("臺灣民眾黨") == gw._actor_key("民眾黨") and gw._actor_key("台灣") == "台灣"
 
 
 def test_select_facts_caps_the_chapter():
-    kept, _, stats = gw.select_facts([_fact(i) for i in range(1, 51)], {})
+    kept, _, stats = gw.select_facts([_fact(i, actor=f"機關{i}") for i in range(1, 51)], {})
     assert len(kept) == gw.MAX_FACTS and stats["overflow"] == 10
 
 
