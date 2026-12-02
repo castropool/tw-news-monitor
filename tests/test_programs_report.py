@@ -70,3 +70,17 @@ def test_background_years_are_allowed_but_remembered_figures_are_not():
     assert rp._unverified("這為2028年總統大選與2028大選鋪路，1979年台灣關係法仍是基礎。", allowed) == []
     assert rp._unverified("美方曾售台2000億元裝備、1999架次。", allowed) == ["1999", "2000"]
     assert rp._unverified("約300億美元。", allowed) == ["300"]
+
+
+def test_number_check_ignores_separators_designations_and_statutes():
+    facts = [fact(1, "https://x/a", quote="台股早盤一度重挫逾3,000點，川普施壓台積電", title="半導體業備戰232條款")]
+    allowed = rp._week_numbers(WEEK) | rp._fact_numbers(facts[0])
+    assert rp._unverified("台股重挫逾3000點，台灣將進入232配額協商、爭取232零關稅配額並面對301公聽會。", allowed) == []
+    assert rp._unverified("F-15EX、M109A7、PAC-3、殲-16與空警500同時出動，依第3條處理。", allowed) == []
+    assert rp._unverified("台股重挫逾4000點。", allowed) == ["4000"]
+
+
+def test_relayed_ministry_release_names_the_ministry():
+    f = fact(1, "https://www.mnd.gov.tw/publication/88360", source_name="行政院", title="國防部新聞稿")
+    assert rp._note(f).startswith("國防部《國防部新聞稿》")
+    assert rp._note(fact(2, "https://www.ey.gov.tw/x", source_name="行政院")).startswith("行政院《")

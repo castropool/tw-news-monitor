@@ -27,6 +27,7 @@ import re
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from pathlib import Path
+from urllib.parse import urlparse
 
 from .. import programs as prog
 from ..pilot.weekly import CONFIDENCE, NUMBER_RE
@@ -101,9 +102,29 @@ def _week_numbers(week: tuple[date, date]) -> set[str]:
     return set(found) | {str(int(x)) for x in found}
 
 
+# Thousands separators (3,000 = 3000) and digits that name things rather than count
+# them: designations (F-15EX, M109A7, PAC-3, 殲-16, 空警500) and statute sections
+# (301條款, 232關稅, 第3條).  Found in the sixth trial, where "逾3000點" was flagged
+# against a quote reading "3,000點" and "232配額" against facts naming 232條款.
+THOUSANDS_RE = re.compile(r"(?<=\d)[,，](?=\d{3}(?!\d))")
+DESIGNATION_RE = re.compile(
+    r"(?<![A-Za-z0-9])[A-Za-z]{1,4}[-‐]?\d+[A-Za-z0-9-]*"
+    r"|(?:殲|歼|轟|轰|運|运|直|空警|東風|东风|紅旗|红旗|鷹擊|鹰击)[-‐]?\d+[A-Za-z]*"
+)
+STATUTE_RE = re.compile(
+    r"(?:301|232|201|337|1260H)(?=[^\d，。；、]{0,3}(?:條款|条款|調查|调查|關稅|关税|配額|配额|方案|公聽會|公听会|程序|豁免|案|清單|清单))"
+    r"|第\s*\d+\s*條"
+)
+
+
+def _numbers(text: str) -> set[str]:
+    text = THOUSANDS_RE.sub("", text or "")
+    return set(NUMBER_RE.findall(STATUTE_RE.sub(" ", DESIGNATION_RE.sub(" ", text))))
+
+
 def _fact_numbers(f: dict) -> set[str]:
-    return set(NUMBER_RE.findall(" ".join(str(f.get(k) or "") for k in
-                                          ("quote", "quantity", "event_date", "action", "actor", "unit"))))
+    return _numbers(" ".join(str(f.get(k) or "") for k in
+                             ("quote", "quantity", "event_date", "action", "actor", "unit", "title")))
 
 
 def _plain(text: str) -> str:
@@ -136,8 +157,8 @@ def _unverified(text: str, allowed: set[str]) -> list[str]:
     Digits inside internal labels (H2, P3-Q2) are reported as jargon, not as
     numbers; years are allowed as background knowledge (decided 2026-12-03).
     """
-    text = YEAR_RE.sub(" ", JARGON_RE.sub(" ", _plain(text)))
-    return sorted({x for x in NUMBER_RE.findall(text) if x not in allowed}, key=float)
+    text = YEAR_RE.sub(" ", JARGON_RE.sub(" ", THOUSANDS_RE.sub("", _plain(text))))
+    return sorted({x for x in _numbers(text) if x not in allowed}, key=float)
 
 
 # ── one chapter ───────────────────────────────────────────────────────
@@ -235,11 +256,27 @@ def write_chapter(client, pid: str, draft, week: tuple[date, date]) -> Chapter:
     return ch
 
 
+# The Executive Yuan feeds relay ministries' press releases; name the ministry that
+# issued it (the sixth trial cited an MND release as 「行政院」).
+GOV_PUBLISHERS = {"mnd.gov.tw": "國防部", "mofa.gov.tw": "外交部", "mac.gov.tw": "大陸委員會",
+                  "moea.gov.tw": "經濟部", "president.gov.tw": "總統府", "cga.gov.tw": "海洋委員會海巡署",
+                  "oca.gov.tw": "海洋委員會", "ndc.gov.tw": "國家發展委員會", "mof.gov.tw": "財政部"}
+
+
+def _publisher(f: dict) -> str:
+    name = f.get("source_name") or "來源不明"
+    host = urlparse(f.get("url") or "").hostname or ""
+    for domain, ministry in GOV_PUBLISHERS.items():
+        if (host == domain or host.endswith("." + domain)) and ministry != name:
+            return ministry
+    return name
+
+
 def _note(f: dict) -> str:
     sources = sorted(s for s in (f.get("sources") or ()) if s)
     others = f"等 {len(sources)} 家" if len(sources) > 1 else ""
     when = f.get("event_date") or str(f.get("article_date") or "")[:10] or "日期不明"
-    return f"{f.get('source_name') or '來源不明'}{others}《{f.get('title') or ''}》，{when}。{f.get('url') or ''}"
+    return f"{_publisher(f)}{others}《{f.get('title') or ''}》，{when}。{f.get('url') or ''}"
 
 
 def render_chapter(index: int, ch: Chapter, facts: list[dict]) -> str:
@@ -349,7 +386,7 @@ def check_overview(ov: Overview, refs: dict[str, str], week: tuple[date, date],
             p.notes.append(f"引用不存在的分論點 {missing}")
         if not p.refs:
             p.notes.append("無依據：未引用任何分論點")
-        allowed = set(dates).union(*(set(NUMBER_RE.findall(refs.get(r, ""))) for r in p.refs))
+        allowed = set(dates).union(*(_numbers(refs.get(r, "")) for r in p.refs))
         bad = _unverified(p.text, allowed)
         if bad:
             p.notes.append(f"未核實數字 {bad}")
@@ -361,7 +398,7 @@ def check_overview(ov: Overview, refs: dict[str, str], week: tuple[date, date],
             p.notes.append(f"防禦性表述過多 {hedges}：請直接下判斷")
         if p.confidence not in CONFIDENCE:
             p.notes.append("未標把握程度")
-    every = set(dates).union(*(set(NUMBER_RE.findall(t)) for t in refs.values())) if refs else set(dates)
+    every = set(dates).union(*(_numbers(t) for t in refs.values())) if refs else set(dates)
     bad = _unverified(ov.title, every)
     if bad:
         ov.notes.append(f"總標題中的未核實數字 {bad}")
