@@ -83,7 +83,7 @@ def test_report_is_argued_prose_and_the_apparatus_goes_to_the_worksheet(db):
     assert "美方軍售決定與立法院預算同週出現，對台安全議程由言轉行。（參見三、六；把握：中）" in md
     assert "## 三、美國與盟友防衛支持\n\n**本週出現具約束力的正式決定**\n\n本週有正式決定" in md
     assert "**（一）正式決定已經作出。**相關機關已作出正式決定〔1〕，後續仍看執行。（把握：高）" in md
-    assert "**下階段關注：**後續執行情況。" in md
+    assert "**走勢預判：**後續執行情況。" in md
     assert "注釋：\n〔1〕中央社《美國宣布對台軍售 DSCA 通知國會 台灣》，2026-11-27。https://x/p3" in md
     assert "## 二、賴政府國際空間\n\n（本週未見相關新進展。" in md
     for internal in ("證據階梯", "淨支持", "P3-Q2", "### 一、研判要點", "⚠"):
@@ -117,7 +117,7 @@ def test_chapter_and_overview_checks(db):
     assert "⚠ 自動檢查：無事實依據：未標注〔n〕" in p3
     assert "⚠ 自動檢查：未核實數字 ['77']；含內部標記或術語 ['P3-Q2']；未標把握程度" in p3
     assert "⚠ 自動檢查：引用不存在的事實 [5]" in p3 and "〔?5〕" in p3
-    assert "⚠ 自動檢查：標題、導語或關注事項中的未核實數字 ['99']；標題、導語或關注事項含內部標記或術語 ['H2']" in p3
+    assert "⚠ 自動檢查：標題、導語或走勢預判中的未核實數字 ['99']；標題、導語或走勢預判含內部標記或術語 ['H2']" in p3
     assert "⚠ 自動檢查：未核實數字 ['99']" in md[:md.index("## 一、")]
     assert "引用不存在的分論點 ['P9-1']" in md and "無依據：未引用任何分論點" in md
     assert d.n_flagged >= 4 + 3   # at least P3: three failing points and the frame; three overview paragraphs

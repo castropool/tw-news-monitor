@@ -39,6 +39,18 @@ JARGON_RE = re.compile(
     r"(?<![A-Za-z0-9])P\d(?:-Q\d+|-\d+)?(?![0-9A-Za-z])|(?<![A-Za-z0-9])H\d(?![0-9A-Za-z])|證據階梯|证据阶梯|淨支持|净支持|假設矩陣|假设矩阵"
     r"|事[實实]\s*\d+|\[\d+\]"
 )
+# Defensive phrasing the analyst asked to cut (2026-12-03: "要敢於對局勢下判斷"); uncertainty is
+# carried by the confidence label.  Two or more in one argued point, or any in a
+# title or lead, is flagged.
+HEDGES = tuple(sorted((
+    "仍待觀察", "有待觀察", "尚待觀察", "仍需觀察", "值得觀察", "尚難斷定", "難以斷定", "尚難認定", "難以認定",
+    "難以確認", "仍難確認", "尚難確認", "不能據此", "不能據以", "不能視為", "不能直接等同", "不能斷言", "不宜",
+    "尚不足以", "不足以判定", "不足以證明", "尚難一概而論", "僅屬", "並不等於", "不等於", "尚無正式依據",
+    "仍屬評論", "仍屬解讀",
+), key=len, reverse=True))
+HEDGE_RE = re.compile("|".join(map(re.escape, HEDGES)))
+MAX_HEDGES_PER_POINT = 1
+WEEK_RE = re.compile(r"(?<=[本上下每當当前該该同次一二兩两三四五六七八九十數数])周")
 KIND_LABELS = {"fact": "事實", "attributed_statement": "表態", "allegation": "指控", "interpretation": "評論解讀",
                "plan": "計畫"}
 
@@ -101,6 +113,17 @@ def _jargon(text: str) -> list[str]:
     return sorted(set(m.group(0) for m in JARGON_RE.finditer(_plain(text))))
 
 
+def _hedges(text: str) -> list[str]:
+    from ..election2026.hanzi_utils import to_traditional
+
+    return [m.group(0) for m in HEDGE_RE.finditer(to_traditional(_plain(text)))]
+
+
+def _tidy(text) -> str:
+    """Model text as rendered: stripped, 週 for the week (the model sometimes writes 周)."""
+    return WEEK_RE.sub("週", str(text or "").strip())
+
+
 def _unverified(text: str, allowed: set[str]) -> list[str]:
     # Digits inside internal labels (H2, P3-Q2) are reported as jargon, not as numbers.
     return sorted({x for x in NUMBER_RE.findall(JARGON_RE.sub(" ", _plain(text))) if x not in allowed}, key=float)
@@ -153,15 +176,21 @@ def check_chapter(ch: Chapter, facts: list[dict], week: tuple[date, date]) -> No
         jargon = _jargon(s.heading + " " + s.body)
         if jargon:
             s.notes.append(f"含內部標記或術語 {jargon}")
+        hedges = _hedges(s.heading + " " + s.body)
+        if len(hedges) > MAX_HEDGES_PER_POINT:
+            s.notes.append(f"防禦性表述過多 {hedges}：請直接下判斷")
         if s.confidence not in CONFIDENCE:
             s.notes.append("未標把握程度")
     frame = " ".join((ch.title, ch.lead, ch.watch))
     bad = _unverified(frame, every)
     if bad:
-        ch.notes.append(f"標題、導語或關注事項中的未核實數字 {bad}")
+        ch.notes.append(f"標題、導語或走勢預判中的未核實數字 {bad}")
     jargon = _jargon(frame)
     if jargon:
-        ch.notes.append(f"標題、導語或關注事項含內部標記或術語 {jargon}")
+        ch.notes.append(f"標題、導語或走勢預判含內部標記或術語 {jargon}")
+    hedges = _hedges(ch.title + " " + ch.lead)
+    if hedges:
+        ch.notes.append(f"標題或導語含防禦性表述 {hedges}：請直接下判斷")
 
 
 def write_chapter(client, pid: str, draft, week: tuple[date, date]) -> Chapter:
@@ -178,13 +207,13 @@ def write_chapter(client, pid: str, draft, week: tuple[date, date]) -> Chapter:
     if result.get("status") != "success":
         ch.error = str(result.get("error") or "error")
         return ch
-    ch.title = str(result.get("title") or "").strip()
-    ch.lead = str(result.get("lead") or "").strip()
-    ch.watch = str(result.get("watch") or "").strip()
+    ch.title = _tidy(result.get("title"))
+    ch.lead = _tidy(result.get("lead"))
+    ch.watch = _tidy(result.get("watch"))
     for raw in result.get("sections") or []:
         if isinstance(raw, dict) and str(raw.get("body") or "").strip():
-            ch.sections.append(Section(str(raw.get("heading") or "").strip().rstrip("。"),
-                                       str(raw["body"]).strip(), str(raw.get("confidence") or "").strip() or None))
+            ch.sections.append(Section(_tidy(raw.get("heading")).rstrip("。"), _tidy(raw["body"]),
+                                       str(raw.get("confidence") or "").strip() or None))
     if not ch.sections:
         ch.error = "模型未給出分論點"
         return ch
@@ -205,16 +234,29 @@ def render_chapter(index: int, ch: Chapter, facts: list[dict]) -> str:
     if ch.error:
         reason = "本週未見相關新進展" if ch.error == "本週無有效事實" else f"本章正文未生成：{ch.error}"
         return f"{head}\n\n（{reason}。研判要點與事實見工作底稿 worksheet.md。）"
+    # One note per article, numbered in reading order; several facts from the
+    # same article share its note.
     order: dict[int, int] = {}
+    note_of: dict[str, int] = {}
+    first_fact: dict[int, int] = {}
     for s in ch.sections:
         for x in CITE_RE.findall(s.body):
             n = int(x)
             if 1 <= n <= len(facts) and n not in order:
-                order[n] = len(order) + 1
+                key = facts[n - 1].get("url") or f"fact:{n}"
+                if key not in note_of:
+                    note_of[key] = len(note_of) + 1
+                    first_fact[note_of[key]] = n
+                order[n] = note_of[key]
 
     def renumber(text: str) -> str:
-        return CITE_RE.sub(lambda m: f"〔{order[int(m.group(1))]}〕" if int(m.group(1)) in order
+        text = CITE_RE.sub(lambda m: f"〔{order[int(m.group(1))]}〕" if int(m.group(1)) in order
                            else f"〔?{m.group(1)}〕", text)
+
+        def dedupe(run: re.Match) -> str:
+            marks = re.findall(r"〔\??\d+〕", run.group(0))
+            return "".join(dict.fromkeys(marks))
+        return re.sub(r"(?:〔\??\d+〕)+", dedupe, text)
 
     L = [head, ""]
     if ch.title:
@@ -230,10 +272,10 @@ def render_chapter(index: int, ch: Chapter, facts: list[dict]) -> str:
             L.append(f"⚠ 自動檢查：{'；'.join(s.notes)}")
         L.append("")
     if ch.watch:
-        L += [f"**下階段關注：**{ch.watch}", ""]
-    if order:
+        L += [f"**走勢預判：**{ch.watch}", ""]
+    if first_fact:
         L += ["注釋："]
-        L += [f"〔{k}〕{_note(facts[n - 1])}" for n, k in sorted(order.items(), key=lambda kv: kv[1])]
+        L += [f"〔{k}〕{_note(facts[n - 1])}" for k, n in sorted(first_fact.items())]
     return "\n".join(L).rstrip()
 
 
@@ -257,6 +299,7 @@ def write_overview(client, chapters: dict[str, Chapter], items: list[dict], week
     payload = {
         "week": [week[0].isoformat(), week[1].isoformat()],
         "chapters": [{"id": pid, "name": prog.program(pid)["name"], "title": ch.title, "lead": ch.lead,
+                      "outlook": ch.watch,
                       "sections": [{"ref": f"{pid}-{i}", "heading": s.heading, "body": _plain(s.body),
                                     "confidence": s.confidence} for i, s in enumerate(ch.sections, 1)]}
                      for pid, ch in chapters.items() if ch.sections],
@@ -266,10 +309,10 @@ def write_overview(client, chapters: dict[str, Chapter], items: list[dict], week
     if result.get("status") != "success":
         ov.error = str(result.get("error") or "error")
         return ov
-    ov.title = str(result.get("title") or "").strip()
+    ov.title = _tidy(result.get("title"))
     for raw in result.get("paragraphs") or []:
         if isinstance(raw, dict) and str(raw.get("text") or "").strip():
-            ov.paragraphs.append(Paragraph(str(raw["text"]).strip(), [str(r) for r in raw.get("refs") or []],
+            ov.paragraphs.append(Paragraph(_tidy(raw["text"]), [str(r) for r in raw.get("refs") or []],
                                            str(raw.get("confidence") or "").strip() or None))
     check_overview(ov, refs, week)
     return ov
@@ -290,6 +333,9 @@ def check_overview(ov: Overview, refs: dict[str, str], week: tuple[date, date]) 
         jargon = _jargon(p.text)
         if jargon:
             p.notes.append(f"含內部標記或術語 {jargon}")
+        hedges = _hedges(p.text)
+        if len(hedges) > MAX_HEDGES_PER_POINT:
+            p.notes.append(f"防禦性表述過多 {hedges}：請直接下判斷")
         if p.confidence not in CONFIDENCE:
             p.notes.append("未標把握程度")
     every = set(dates).union(*(set(NUMBER_RE.findall(t)) for t in refs.values())) if refs else set(dates)
@@ -298,6 +344,8 @@ def check_overview(ov: Overview, refs: dict[str, str], week: tuple[date, date]) 
         ov.notes.append(f"總標題中的未核實數字 {bad}")
     if _jargon(ov.title):
         ov.notes.append(f"總標題含內部標記或術語 {_jargon(ov.title)}")
+    if _hedges(ov.title):
+        ov.notes.append(f"總標題含防禦性表述 {_hedges(ov.title)}：請直接下判斷")
 
 
 def render_overview(ov: Overview) -> str:

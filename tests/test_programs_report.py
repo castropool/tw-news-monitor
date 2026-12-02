@@ -1,0 +1,42 @@
+"""The argued report text: defensive phrasing, notes per article, wording fixes."""
+
+from datetime import date
+
+from app.programs import report as rp
+
+WEEK = (date(2026, 11, 22), date(2026, 11, 28))
+
+
+def fact(n, url, quote="美方已向台灣表達對台政策不變", **over):
+    base = {"id": n, "url": url, "title": f"標題{url[-1]}", "source_name": "中央社", "event_date": "2026-11-24",
+            "quote": quote, "quantity": None, "action": "表達政策不變", "actor": "外交部"}
+    base.update(over)
+    return base
+
+
+def test_defensive_phrasing_is_flagged():
+    ch = rp.Chapter("P1", title="美方對台政策仍待觀察", lead="走向尚難斷定。", sections=[
+        rp.Section("美方口徑不變", "外交部說美方政策不變〔1〕，這表明北京的說法站不住。", "中"),
+        rp.Section("說法仍有分歧", "外交部說美方政策不變〔1〕，但不能據此認定立場未變，仍待觀察。", "中"),
+    ])
+    rp.check_chapter(ch, [fact(1, "https://x/a")], WEEK)
+    assert ch.sections[0].notes == []                       # one decisive point passes
+    assert ch.sections[1].notes == ["防禦性表述過多 ['不能據此', '仍待觀察']：請直接下判斷"]
+    assert "標題或導語含防禦性表述 ['仍待觀察', '尚難斷定']：請直接下判斷" in ch.notes
+
+
+def test_notes_are_one_per_article_and_repeated_marks_collapse():
+    facts = [fact(1, "https://x/a"), fact(2, "https://x/a"), fact(3, "https://x/b"), fact(4, "https://x/a")]
+    ch = rp.Chapter("P1", title="美方口徑未變", lead="導語。", sections=[
+        rp.Section("北京說法未獲證實", "新華社如是說〔3〕，美方未確認〔1〕〔2〕〔4〕，外交部亦有說明〔2〕。", "中")],
+        watch="預計白宮不會回應。")
+    md = rp.render_chapter(1, ch, facts)
+    assert "新華社如是說〔1〕，美方未確認〔2〕，外交部亦有說明〔2〕。" in md
+    assert md.count("https://x/a") == 1 and md.count("https://x/b") == 1
+    assert "〔1〕中央社《標題b》" in md and "〔2〕中央社《標題a》" in md
+    assert "**走勢預判：**預計白宮不會回應。" in md
+
+
+def test_week_is_written_with_the_traditional_character():
+    assert rp._tidy(" 本周與上周相比，兩周內 ") == "本週與上週相比，兩週內"
+    assert rp._tidy("周邊海域") == "周邊海域"   # 周 as in 周邊 is left alone
