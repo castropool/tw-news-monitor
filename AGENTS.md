@@ -140,6 +140,8 @@ Python code from the old project.
 - 各类型的采写要点、已知日程节点在 `config/event_reports.yaml`，提示词 `prompts/event_report.md`；09 全台县市长选情与
   台南选情规则没有采写要点，不生成事件报告。
 - 默认关闭（`EVENT_REPORTS_ENABLED`）；失败不得阻断新闻交付；草稿永不发送。
+- 用户决定（同日）：不关注共军军演，不为军演增设事件类型或突发规则；后续发展暂不出更新报告（`group_hours` 内的后续报导
+  并入原事件，原事件写成后不再重写或另写）。
 - 分析员回看：`review --hours N` 在内存事件表里按时间重演分组与判定，不写 news.db 的事件表；`judge --url` 只判定不写作。
 
 ## 选情研判功能已移除（2026-11-13）
