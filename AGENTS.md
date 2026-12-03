@@ -123,8 +123,11 @@ Python code from the old project.
 
 - 用户要求：系统监测到《重点新闻筛选标准与典型案例》第三部分所列事件（05–08、10–16 类，对应
   `config/importance_rules.yaml` 的同名规则）时，生成约 1200 字的报告，讲清来龙去脉。
+- 用户随后决定（同日）：出具报告的事件须具**突发性**，标准与重点新闻不同（按计划推进的进度报道，如 M109A7 交运时程，不写）。
+  门槛在 `config/event_reports.yaml` 的 `suddenness` 与各类型 `sudden_markers`：突发标记（且该篇标题无预排/分析字样）＋
+  首报后 `burst_hours` 内 `min_sources` 家媒体或官方来源；超时仍不满足记 `not_sudden`。
 - `app/event_reports.py`：用现有 `importance.score_article` 重新评分近期报导（不改重要度规则）→ 按标题字对相似度归并
-  事件（同类型宽、跨类型严）→ 首篇出现 `settle_minutes` 后写作（强模型，经 `make_client`）→ ⚠ 检查 → 本地草稿 →
+  事件（同类型宽、跨类型严）→ 突发门槛 → 首篇出现 `settle_minutes` 后写作（强模型，经 `make_client`）→ ⚠ 检查 → 本地草稿 →
   分析员核准 → 发送种类 `event`。表 `event_reports`、`event_report_articles` 懒创建（不进 `Database.connect()`）。
 - 各类型的采写要点、已知日程节点在 `config/event_reports.yaml`，提示词 `prompts/event_report.md`；09 全台县市长选情与
   台南选情规则没有采写要点，不生成事件报告。

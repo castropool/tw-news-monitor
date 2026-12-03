@@ -14,8 +14,8 @@ from app.programs import delivery as dl
 T0 = datetime(2026, 12, 1, 2, 0, tzinfo=timezone.utc)   # 10:00 Taipei
 
 
-def art(url, title, when, *, category="politics", summary=""):
-    return Article(source_id="s", source_name="中央社", category=category, title=title, url=url,
+def art(url, title, when, *, category="politics", summary="", source="中央社"):
+    return Article(source_id="s", source_name=source, category=category, title=title, url=url,
                    published_at=when, fetched_at=when, position=1, summary=summary)
 
 
@@ -117,10 +117,11 @@ def test_report_renders_parts_timeline_and_notes(db, monkeypatch):
     res = _write_one(db, Writer())
     assert res["status"] == "draft" and res["flagged"] == 0
     text = (er.Path(res["folder"]) / "draft.md").read_text(encoding="utf-8")
-    for heading in ("## 一、本次變化", "## 二、來龍去脈", "## 三、直接影響", "## 四、研判依據", "## 五、後續節點與待核事項",
+    for heading in ("## 一、事件經過", "## 二、來龍去脈", "## 三、各方反應與直接影響", "## 四、研判依據", "## 五、後續節點與待核事項",
                     "## 時間記錄", "注釋："):
         assert heading in text
     assert "> 狀態：草稿" in text and "11 臺美及區域安全" in text
+    assert "> 突發判定：突發標記：「宣布對台軍售」" in text and "官方來源發布（中央社）" in text
     assert "〔1〕中央社《美國國務院宣布對台軍售 涉及防空飛彈》" in text
     assert "⚠" not in text
     assert "字數提示" in text                                 # the fake report is far below 900 characters
@@ -175,7 +176,7 @@ def test_approval_and_delivery_only_when_event_kind_is_on(db, monkeypatch):
     out = dl.run(db, now=T0 + timedelta(hours=2), notifier=rec)
     assert out["sent"] == [f"event:{res['event_id']}"]
     msg = rec.messages[0]
-    assert msg.startswith("【台海戰略研判】事件報告（已經分析員核准）") and "狀態" not in msg and "本次變化" in msg
+    assert msg.startswith("【台海戰略研判】事件報告（已經分析員核准）") and "狀態" not in msg and "突發判定" not in msg and "事件經過" in msg
     assert dl.run(db, now=T0 + timedelta(hours=3), notifier=rec)["sent"] == []
 
 
@@ -203,8 +204,64 @@ def test_previous_reports_feed_the_next_node(db, monkeypatch):
     background(monkeypatch, db)
     _write_one(db, Writer())
     later = T0 + timedelta(days=5)
-    db.save_articles([art("https://x/9", "美國對台軍售正式簽約 防空飛彈", later)])
+    db.save_articles([art("https://x/9", "美方再度宣布對台軍售 防空飛彈", later)])
     w = Writer()
     _write_one(db, w, now=later + timedelta(minutes=70))
     prev = w.calls[-1]["previous_reports"]
     assert prev and prev[0]["title"] == "美方批准對台防空飛彈軍售，進入國會審查"
+
+
+# ── suddenness (2026-12-03: a report needs an unexpected event, not only a key one) ──
+
+
+def _event_of(db, url):
+    return db.conn.execute("SELECT event_id FROM event_report_articles WHERE url = ?", (url,)).fetchone()[0]
+
+
+def test_scheduled_or_analysis_reports_are_not_sudden(db):
+    cfg = er.load_config()
+    a = art("u", "學者分析：川習會後美對台軍售恐延宕", T0)
+    assert er.signals(a, cfg, ["taiwan_allied_security"]) == {"sudden": [], "scheduled": ["分析", "學者"]}
+    a = art("u", "含4080套PGK精準導引套件 M109A7自走砲2030年交付台灣", T0)
+    assert er.signals(a, cfg, ["taiwan_allied_security"])["sudden"] == []
+    a = art("u", "柯文哲案二審宣判 法院改判", T0)
+    assert er.signals(a, cfg, ["judicial_political_cases"])["scheduled"] == ["宣判"]
+    a = art("u", "北檢搜索約談 前市長涉貪案聲押", T0)
+    assert er.signals(a, cfg, ["judicial_political_cases"])["sudden"] == ["搜索", "約談", "聲押"]
+
+
+def test_key_but_not_sudden_event_is_never_written(db):
+    db.save_articles([art("https://x/5", "學者分析：川習會後美對台軍售恐延宕", T0 + timedelta(days=2), source="聯合新聞網"),
+                      art("https://x/6", "學者分析：美對台軍售延宕 國防部回應", T0 + timedelta(days=2, minutes=5),
+                          source="自由時報")])
+    cfg = er.load_config()
+    w = Writer()
+    later = T0 + timedelta(days=2)
+    out = er.run(db, now=later + timedelta(minutes=70), client=w, cfg=cfg)
+    assert out["written"] == [] and w.calls == []
+    event = _event_of(db, "https://x/5")
+    assert db.conn.execute("SELECT status FROM event_reports WHERE event_id = ?", (event,)).fetchone()[0] == "pending"
+    out = er.run(db, now=later + timedelta(hours=7), client=w, cfg=cfg)   # burst window over: decided
+    status, why = db.conn.execute("SELECT status, sudden FROM event_reports WHERE event_id = ?", (event,)).fetchone()
+    assert status == "not_sudden" and "沒有突發標記" in why and w.calls == []
+
+
+def test_single_unofficial_outlet_waits_for_a_second_one(db):
+    later = T0 + timedelta(days=3)
+    db.save_articles([art("https://x/7", "大陸男子駕橡皮艇抵岸淡水河口 海巡署調查", later, source="自由時報")])
+    cfg = er.load_config()
+    w = Writer(type="border_penetration")
+    assert er.run(db, now=later + timedelta(minutes=70), client=w, cfg=cfg)["waiting"] == 1
+    verdict = er.assess(db, _event_of(db, "https://x/7"), cfg, later + timedelta(minutes=70))
+    assert not verdict["ok"] and "只有 1 家媒體" in verdict["missing"][0]
+    db.save_articles([art("https://x/8", "淡水河口驚見陸籍男子駕艇抵岸", later + timedelta(minutes=80), source="聯合新聞網")])
+    out = er.run(db, now=later + timedelta(minutes=100), client=w, cfg=cfg)
+    assert len(out["written"]) == 1 and w.calls[-1]["sudden"][1].startswith("首報後6小時內 2 家媒體報導")
+
+
+def test_single_outlet_never_joined_becomes_not_sudden(db):
+    later = T0 + timedelta(days=3)
+    db.save_articles([art("https://x/7", "大陸男子駕橡皮艇抵岸淡水河口 海巡署調查", later, source="自由時報")])
+    cfg = er.load_config()
+    out = er.run(db, now=later + timedelta(hours=7), client=Writer(), cfg=cfg)
+    assert out["not_sudden"] == 1 and out["written"] == []

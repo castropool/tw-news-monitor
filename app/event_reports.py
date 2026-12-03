@@ -17,17 +17,25 @@ the news run):
    titles share enough character pairs; otherwise it opens a new event.
    Tables ``event_reports`` and ``event_report_articles`` (created here, not
    in Database.connect()) remember which article went where.
-3. Write: an event is written once its first report is ``settle_minutes``
+3. Suddenness (user decision 2026-12-03: a report is for an unexpected event,
+   a stricter bar than "key news"; a scheduled delivery update such as the
+   M109A7 timetable does not qualify).  An event qualifies when (a) one of
+   its reports has a sudden-event marker (the type's ``sudden_markers`` or the
+   general ``breaking_markers``) and no scheduled/analysis marker in its title,
+   and (b) within ``burst_hours`` of the first report at least ``min_sources``
+   outlets reported it, or an official source did.  An event that still fails
+   ``burst_hours`` after its first report is marked ``not_sudden``.
+4. Write: a qualifying event is written once its first report is ``settle_minutes``
    old, so other outlets' reports join it first; at most ``daily_max`` a day
    (Taipei), most important first.  Events left unwritten for
    ``expire_hours`` are dropped.  The strong-tier model writes from the
    event's reports (with stored or fetched text), earlier related reports
    found by full-text search, earlier event reports, and the type's points.
-4. Check, as for the weekly report: the two factual parts cite sources, every
+5. Check, as for the weekly report: the two factual parts cite sources, every
    citation exists, every number appears in the cited material, the type's
    guidance or nodes (years may be background), no internal labels.  Failures
    carry a ⚠ line, which blocks approval.
-5. Approve: reports are local drafts under ``data/event_reports/`` until the
+6. Approve: reports are local drafts under ``data/event_reports/`` until the
    analyst approves them; only approved reports can be sent (delivery kind
    ``event``).
 
@@ -35,7 +43,7 @@ CLI::
 
     python -m app.event_reports scan              # what would trigger now (writes nothing)
     python -m app.event_reports run               # one detection + writing pass
-    python -m app.event_reports generate --url URL
+    python -m app.event_reports generate --url URL [--force]   # --force skips the suddenness gate
     python -m app.event_reports list
     python -m app.event_reports approve --id evr_… --reviewer NAME
     python -m app.event_reports reject --id evr_… --reviewer NAME
@@ -68,7 +76,7 @@ CONFIG_PATH = ROOT / "config" / "event_reports.yaml"
 PROMPT_PATH = ROOT / "prompts" / "event_report.md"
 RULES_PATH = ROOT / "config" / "importance_rules.yaml"
 LEVELS = {"normal": 0, "important": 1, "critical": 2}
-PARTS = (("change", "本次變化"), ("background", "來龍去脈"), ("impact", "直接影響"),
+PARTS = (("change", "事件經過"), ("background", "來龍去脈"), ("impact", "各方反應與直接影響"),
          ("basis", "研判依據"), ("next", "後續節點與待核事項"))
 MUST_CITE = ("change", "background")
 TIMELINE_KINDS = ("發生", "發佈", "生效", "預定", "待公告")
@@ -125,10 +133,13 @@ def ensure_tables(conn: sqlite3.Connection) -> None:
             generated_at TEXT,
             folder TEXT,
             attempts INTEGER NOT NULL DEFAULT 0,
-            error TEXT
+            error TEXT,
+            sudden TEXT
         )
         """
     )
+    if "sudden" not in {r[1] for r in conn.execute("PRAGMA table_info(event_reports)")}:
+        conn.execute("ALTER TABLE event_reports ADD COLUMN sudden TEXT")
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS event_report_articles (
@@ -304,6 +315,72 @@ def recent_candidates(db, cfg: dict, now: datetime, *, rules: dict | None = None
     return out
 
 
+# ── suddenness ────────────────────────────────────────────────────────
+
+
+def _fold(text: str | None) -> str:
+    return to_traditional(text or "").lower()
+
+
+def _found(text: str | None, markers) -> list[str]:
+    folded = _fold(text)
+    return [str(m) for m in markers or () if _fold(str(m)) in folded]
+
+
+def signals(article, cfg: dict, types) -> dict:
+    """Sudden-event markers in the title and summary; scheduled/analysis markers in the title."""
+    sd = cfg.get("suddenness") or {}
+    markers = list(sd.get("breaking_markers") or [])
+    for tid in types:
+        markers += (cfg.get("types") or {}).get(tid, {}).get("sudden_markers") or []
+    return {"sudden": list(dict.fromkeys(_found(f"{article.title} {article.summary or ''}", markers))),
+            "scheduled": _found(article.title, sd.get("scheduled_markers"))}
+
+
+def _official(source_name: str, rules: dict) -> bool:
+    from .importance import _official_source_bonus
+
+    return _official_source_bonus(source_name or "", rules.get("scoring") or {}) > 0
+
+
+def assess(db, event_id: str, cfg: dict, now: datetime, *, rules: dict | None = None) -> dict:
+    """Whether the event is sudden enough for a report; ``final`` once the burst window has passed."""
+    conn = db.conn
+    sd = cfg.get("suddenness") or {}
+    burst = timedelta(hours=float(sd.get("burst_hours", 6)))
+    etype, first_seen = conn.execute("SELECT type, first_seen FROM event_reports WHERE event_id = ?",
+                                     (event_id,)).fetchone()
+    rows = conn.execute("SELECT url, type FROM event_report_articles WHERE event_id = ?", (event_id,)).fetchall()
+    types = {etype, *(r[1] for r in rows)}
+    members = _articles(db, [r[0] for r in rows])
+    start = _aware(first_seen) or now
+    rules = rules or _rules()
+    reasons, missing = [], []
+    marked = []
+    for a in members:
+        sig = signals(a, cfg, types)
+        if sig["sudden"] and not sig["scheduled"]:
+            marked.append(f"「{'、'.join(sig['sudden'][:3])}」（{a.source_name}《{a.title}》）")
+        elif sig["scheduled"]:
+            missing.append(f"《{a.title}》屬預排或分析報導（{'、'.join(sig['scheduled'][:3])}）")
+    if marked:
+        reasons.append("突發標記：" + "；".join(marked[:2]))
+    else:
+        missing.insert(0, "沒有突發標記")
+    within = [a for a in members if (_aware(a.published_at) or _aware(a.fetched_at) or start) <= start + burst]
+    outlets = sorted({a.source_name for a in within if a.source_name})
+    official = sorted({o for o in outlets if _official(o, rules)})
+    hours = f"{float(sd.get('burst_hours', 6)):g}"
+    if len(outlets) >= int(sd.get("min_sources", 2)):
+        reasons.append(f"首報後{hours}小時內 {len(outlets)} 家媒體報導（{'、'.join(outlets[:5])}）")
+    elif official:
+        reasons.append(f"官方來源發布（{'、'.join(official)}）")
+    else:
+        missing.append(f"首報後{hours}小時內只有 {len(outlets)} 家媒體報導，且無官方來源")
+    ok = bool(marked) and len(reasons) == 2
+    return {"ok": ok, "final": ok or now >= start + burst, "reasons": reasons, "missing": [] if ok else missing}
+
+
 # ── material for one report ──────────────────────────────────────────
 
 
@@ -418,6 +495,7 @@ def payload(material: dict, cfg: dict) -> dict:
         "multi_type_rule": cfg.get("multi_type_rule"),
         "sources": [{k: s[k] for k in keep} for s in material["sources"]],
         "previous_reports": material["previous"],
+        "sudden": material.get("sudden") or [],
     }
 
 
@@ -561,7 +639,10 @@ def render(rep: Report, material: dict, cfg: dict, now: datetime) -> str:
     status = "草稿（未經分析員核准，不會發送）"
     L = [f"# 事件報告：{rep.title or material['title']}", "",
          f"> 狀態：{status}｜類型：{t.get('code', '')} {t.get('name', rep.type)}｜首見：{first}｜"
-         f"本次報導 {len(members)} 篇｜生成：{now.astimezone(TAIPEI):%Y-%m-%d %H:%M}", ""]
+         f"本次報導 {len(members)} 篇｜生成：{now.astimezone(TAIPEI):%Y-%m-%d %H:%M}"]
+    if material.get("sudden"):
+        L += [f"> 突發判定：{'；'.join(material['sudden'])}"]
+    L.append("")
     if rep.error:
         L += [f"（未能寫成：{rep.error}。觸發報導：{material['title']}）", ""]
         return "\n".join(L)
@@ -605,7 +686,7 @@ def save(conn: sqlite3.Connection, rep: Report, material: dict, markdown: str, n
     meta = {"event_id": material["event_id"], "type": rep.type, "trigger_title": material["title"],
             "report_title": rep.title, "summary": rep.summary, "change": rep.parts.get("change", ""),
             "status": "draft", "generated_at": now.isoformat(), "model": rep.model, "flagged": rep.n_flagged,
-            "chars": body_chars(rep), "urls": [s["url"] for s in material["sources"] if s["role"] == "本次報導"]}
+            "chars": body_chars(rep), "sudden": material.get("sudden") or [], "urls": [s["url"] for s in material["sources"] if s["role"] == "本次報導"]}
     (folder / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
     conn.execute("UPDATE event_reports SET status = 'draft', type = ?, generated_at = ?, folder = ?, error = NULL "
                  "WHERE event_id = ?", (rep.type, now.isoformat(), str(folder), material["event_id"]))
@@ -613,11 +694,13 @@ def save(conn: sqlite3.Connection, rep: Report, material: dict, markdown: str, n
     return folder
 
 
-def generate(db, event_id: str, cfg: dict, now: datetime, *, client=None, fetch: bool | None = None) -> dict:
+def generate(db, event_id: str, cfg: dict, now: datetime, *, client=None, fetch: bool | None = None,
+             sudden: list[str] | None = None) -> dict:
     from .ai_client import make_client
 
     conn = db.conn
     material = gather(db, event_id, cfg, now, fetch=fetch)
+    material["sudden"] = sudden or []
     client = client if client is not None else make_client("event_report", "strong")
     rep = write(client, material, cfg)
     if rep.error:
@@ -654,13 +737,28 @@ def run(db, *, now: datetime | None = None, client=None, cfg: dict | None = None
         "SELECT event_id FROM event_reports WHERE status = 'pending' AND first_seen <= ? AND attempts < 3 "
         "ORDER BY CASE level WHEN 'critical' THEN 0 ELSE 1 END, score DESC, first_seen", (settle,)).fetchall()
     room = max(0, int(s.get("daily_max", 5)) - written_today(conn, now))
-    written = []
-    for (event_id,) in due[:room]:
-        result = generate(db, event_id, cfg, now, client=client, fetch=fetch)
+    written, not_sudden, waiting = [], 0, 0
+    rules = _rules()
+    for (event_id,) in due:
+        verdict = assess(db, event_id, cfg, now, rules=rules)
+        if not verdict["ok"]:
+            if verdict["final"]:
+                conn.execute("UPDATE event_reports SET status = 'not_sudden', sudden = ? WHERE event_id = ?",
+                             (json.dumps(verdict["missing"], ensure_ascii=False), event_id))
+                conn.commit()
+                not_sudden += 1
+            else:
+                waiting += 1
+            continue
+        if len(written) >= room:
+            break
+        conn.execute("UPDATE event_reports SET sudden = ? WHERE event_id = ?",
+                     (json.dumps(verdict["reasons"], ensure_ascii=False), event_id))
+        result = generate(db, event_id, cfg, now, client=client, fetch=fetch, sudden=verdict["reasons"])
         written.append(result)
         if result.get("error") == "budget_exceeded":
             break
-    out.update(expired=expired, due=len(due), written=written)
+    out.update(expired=expired, due=len(due), not_sudden=not_sudden, waiting=waiting, written=written)
     return out
 
 
@@ -731,6 +829,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("run", help="one detection and writing pass (as in the regular run)")
     g = sub.add_parser("generate", help="write a report now for the event of one article")
     g.add_argument("--url", required=True)
+    g.add_argument("--force", action="store_true", help="write even if the event does not pass the suddenness gate")
     sub.add_parser("list", help="events and their status")
     for name in ("approve", "reject"):
         p = sub.add_parser(name)
@@ -754,10 +853,15 @@ def main(argv: list[str] | None = None) -> int:
         ensure_tables(conn)
         if args.cmd == "scan":
             found = recent_candidates(db, cfg, now)
+            articles = db.get_articles_by_urls([c.url for c in found])
             for c in sorted(found, key=lambda c: c.when):
                 t = cfg["types"][c.type]
+                sig = signals(articles[c.url], cfg, c.types)
+                mark = ("突發：" + "、".join(sig["sudden"][:3])) if sig["sudden"] else "無突發標記"
+                if sig["scheduled"]:
+                    mark += "；預排/分析：" + "、".join(sig["scheduled"][:3])
                 print(f"{c.when.astimezone(TAIPEI):%m-%d %H:%M}  {t['code']} {t['name']}  {c.level}/{c.score}  "
-                      f"{c.source_name}《{c.title}》")
+                      f"{c.source_name}《{c.title}》  [{mark}]")
             print(f"{len(found)} article(s) at {cfg['settings'].get('min_level')} or above in configured types.")
         elif args.cmd == "run":
             print(json.dumps(run(db, now=now, cfg=cfg), ensure_ascii=False, indent=2))
@@ -774,14 +878,25 @@ def main(argv: list[str] | None = None) -> int:
             assign(conn, [c], cfg, now)
             event_id = conn.execute("SELECT event_id FROM event_report_articles WHERE url = ?",
                                     (args.url,)).fetchone()[0]
-            print(json.dumps(generate(db, event_id, cfg, now), ensure_ascii=False, indent=2))
+            verdict = assess(db, event_id, cfg, now)
+            print("突發判定：" + ("通過" if verdict["ok"] else "未通過") + "｜"
+                  + "；".join(verdict["reasons"] + verdict["missing"]))
+            if not verdict["ok"] and not args.force:
+                print("!! not written: the event does not pass the suddenness gate (use --force to write anyway)")
+                return 1
+            print(json.dumps(generate(db, event_id, cfg, now, sudden=verdict["reasons"] or ["分析員指定（--force）"]),
+                             ensure_ascii=False, indent=2))
         elif args.cmd == "list":
-            rows = conn.execute("SELECT event_id, status, type, level, score, title, folder FROM event_reports "
+            rows = conn.execute("SELECT event_id, status, type, level, score, title, folder, sudden FROM event_reports "
                                 "ORDER BY first_seen DESC LIMIT 50").fetchall()
-            for eid, status, etype, level, score, title, folder in rows:
+            for eid, status, etype, level, score, title, folder, sudden in rows:
                 code = (cfg["types"].get(etype) or {}).get("code", "?")
                 n = conn.execute("SELECT COUNT(*) FROM event_report_articles WHERE event_id = ?", (eid,)).fetchone()[0]
-                print(f"{eid}  {status:<8} {code} {level}/{score}  {n}篇  {title}" + (f"\n    {folder}" if folder else ""))
+                print(f"{eid}  {status:<10} {code} {level}/{score}  {n}篇  {title}")
+                if sudden:
+                    print("    " + "；".join(json.loads(sudden)))
+                if folder:
+                    print(f"    {folder}")
             if not rows:
                 print("No events yet.")
         else:

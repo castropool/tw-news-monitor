@@ -183,8 +183,8 @@ def approved_assessments() -> list[tuple[str, date, str]]:
 
 
 def _without_status(text: str) -> str:
-    """The draft's status line is for the analyst, not the readers."""
-    body = "\n".join(line for line in text.splitlines() if not line.startswith("> 狀態："))
+    """The status line (and an event report's suddenness verdict) is for the analyst, not the readers."""
+    body = "\n".join(line for line in text.splitlines() if not line.startswith(("> 狀態：", "> 突發判定：")))
     return re.sub(r"\n{3,}", "\n\n", body).strip()
 
 

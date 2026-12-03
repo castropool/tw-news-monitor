@@ -237,10 +237,12 @@ python -m app.programs.combined status
 
 ### 重点事件报告（`app/event_reports.py`，默认关闭）
 
-- 依《重点新闻筛选标准与典型案例》第三部分（类型 05–08、10–16）：常规任务用 `config/importance_rules.yaml` 给近 48 小时的报导评分，达到「重要」且命中 `config/event_reports.yaml` 所列类型的报导按标题归并成事件；首篇出现 60 分钟后由强模型写约 1200 字的报告（本次变化、来龙去脉、直接影响、研判依据、后续节点与待核事项、时间记录、注释），每天最多 5 份。
+- 依《重点新闻筛选标准与典型案例》第三部分（类型 05–08、10–16）：常规任务用 `config/importance_rules.yaml` 给近 48 小时的报导评分，达到「重要」且命中 `config/event_reports.yaml` 所列类型的报导按标题归并成事件。
+- **只写突发事件**（2026-12-03 用户决定，比重点新闻更严）：事件须有一篇报导出现突发标记（各类型 `sudden_markers`，如碰撞、抵岸、声押、制裁、临时改道，或通用的快讯、惊传、紧急），且该篇标题无预排或分析字样（交付、预算、宣判、学者、分析…）；并在首报后 6 小时内有 2 家以上媒体或官方来源报导。6 小时后仍不满足的记为 `not_sudden`，不写。
+- 首篇出现 60 分钟后由强模型写约 1200 字的报告（事件经过、来龙去脉、各方反应与直接影响、研判依据、后续节点与待核事项、时间记录、注释），每天最多 5 份；报告抬头注明突发判定依据（不随发送）。
 - 材料：事件的本次报导（含正文）、全文检索到的 180 天内背景报导、此前相关的事件报告；类型的采写要点与已知日程节点在 `config/event_reports.yaml`。
 - 自动检查（无引用、引用不存在、数字未见于所引材料或类型要点、内部术语）以 ⚠ 阻止核准；报告只写 `data/event_reports/`，核准后才可能发送（`PROGRAM_DELIVERY_KINDS` 含 `event`）。
-- 命令：`python -m app.event_reports scan|run|generate --url URL|list|approve --id ID --reviewer 名字|reject ...`；开启：`sudo scripts/enable_features.sh events`。
+- 命令：`python -m app.event_reports scan|run|generate --url URL [--force]|list|approve --id ID --reviewer 名字|reject ...`（`scan` 逐篇显示突发与预排标记；`--force` 由分析员指定、跳过突发门槛）；开启：`sudo scripts/enable_features.sh events`。
 
 ### 时效与重要度
 
