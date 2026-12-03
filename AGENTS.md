@@ -129,6 +129,9 @@ Python code from the old project.
   读本事件报导、首报前 `prior_days` 天同主题报导（看事前是否预告）、该类型 focus 与 nodes，答「是否突发（是/否/待定）」
   与「是否属该类型重点（是/否）」并给类别与理由；两项皆是才写，否即定案（`not_sudden` / `not_key`），待定在新报导并入后
   再判，直到过期。判定存 `event_reports.judgment`，报导数不变不重判。字眼与媒体家数只作提示，不要改回硬门槛。
+- 用户决定（同日）：预排事件（宣判、表决、选举等日期已公告）照预期发生不算突发，结果出乎意料（当庭改判、无罪、发回更审、
+  表决意外未通过、选举爆冷）算突发（kind「预排事件的意外结果」）。`suddenness.outcome_markers` 作提示，并让含这类字眼的
+  标题即使有「宣判」等预排字样仍可由突发规则收为候选。
 - 事件报告另有突发规则（各类型 `topics` + `sudden_markers` 同在标题），与重要度规则并行发现事件；只用于事件报告，
   不改 `config/importance_rules.yaml`（新闻简报重点新闻不受影响）。回归测试用 2025 年 2 月宏泰轮拖断台澎海缆的真实标题。
 - `app/event_reports.py`：用现有 `importance.score_article` 重新评分近期报导（不改重要度规则）→ 按标题字对相似度归并

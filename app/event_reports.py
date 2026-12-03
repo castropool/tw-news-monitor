@@ -229,11 +229,14 @@ def sudden_types(title: str, cfg: dict) -> list[str]:
     The event reports' own detection path, alongside the importance rules: the
     real February 2025 cable cut ("中資貨輪疑拖斷台澎3號海纜") scored 0 there
     because the rule says 海底光纜/割斷 where reporters wrote 海纜/拖斷.
+    Scheduled wording does not rule a title out when it also reports an
+    unexpected outcome ("二審宣判 改判無罪"): user decision 2026-12-03.
     """
     sd = cfg.get("suddenness") or {}
-    if _found(title, sd.get("scheduled_markers")):
+    outcome = list(sd.get("outcome_markers") or [])
+    if _found(title, sd.get("scheduled_markers")) and not _found(title, outcome):
         return []
-    general = sd.get("breaking_markers") or []
+    general = list(sd.get("breaking_markers") or []) + outcome
     out = []
     for tid, t in (cfg.get("types") or {}).items():
         if t.get("topics") and _found(title, t["topics"]) and _found(title, list(t.get("sudden_markers") or []) + general):
@@ -384,12 +387,15 @@ def _found(text: str | None, markers) -> list[str]:
 
 
 def signals(article, cfg: dict, types) -> dict:
-    """Sudden-event markers in the title and summary; scheduled/analysis markers in the title."""
+    """Hints for the judgment: sudden-event and unexpected-outcome words in the title and summary,
+    scheduled/analysis words in the title."""
     sd = cfg.get("suddenness") or {}
     markers = list(sd.get("breaking_markers") or [])
     for tid in types:
         markers += (cfg.get("types") or {}).get(tid, {}).get("sudden_markers") or []
-    return {"sudden": list(dict.fromkeys(_found(f"{article.title} {article.summary or ''}", markers))),
+    text = f"{article.title} {article.summary or ''}"
+    return {"sudden": list(dict.fromkeys(_found(text, markers))),
+            "outcome": _found(text, sd.get("outcome_markers")),
             "scheduled": _found(article.title, sd.get("scheduled_markers"))}
 
 
@@ -433,12 +439,10 @@ def evidence(db, event_id: str, cfg: dict, *, conn: sqlite3.Connection | None = 
     members = members if members is not None else _members(db, conn, event_id, until)
     start = _aware(first_seen) or datetime.now(timezone.utc)
     types = [etype] + sorted({r[1] for r in rows} - {etype})
-    sudden: list[str] = []
-    scheduled: list[str] = []
+    words: dict[str, list[str]] = {"sudden": [], "outcome": [], "scheduled": []}
     for a in members:
-        sig = signals(a, cfg, types)
-        sudden += [w for w in sig["sudden"] if w not in sudden]
-        scheduled += [w for w in sig["scheduled"] if w not in scheduled]
+        for key, found in signals(a, cfg, types).items():
+            words[key] += [w for w in found if w not in words[key]]
     hours = float(sd.get("burst_hours", 6))
     outlets = sorted({a.source_name for a in members
                       if a.source_name and (_when(a) or start) <= start + timedelta(hours=hours)})
@@ -446,7 +450,8 @@ def evidence(db, event_id: str, cfg: dict, *, conn: sqlite3.Connection | None = 
                       days=int(sd.get("prior_days", 14)), exclude={r[0] for r in rows},
                       limit=int(sd.get("max_earlier", 8)))
     return {"event_id": event_id, "type": etype, "types": types, "first_seen": start, "members": members,
-            "sudden_words": sudden, "scheduled_words": scheduled, "outlets": outlets, "earlier": earlier}
+            "sudden_words": words["sudden"], "outcome_words": words["outcome"],
+            "scheduled_words": words["scheduled"], "outlets": outlets, "earlier": earlier}
 
 
 def _stamp(a) -> str:
@@ -465,7 +470,8 @@ def judge_payload(ev: dict, cfg: dict) -> dict:
                      "summary": (a.summary or "")[:200]} for i, a in enumerate(ev["members"][:10])],
         "earlier_reports": [{"date": _stamp(a)[:10], "source_name": a.source_name, "title": a.title}
                             for a in ev["earlier"]],
-        "signals": {"sudden_words": ev["sudden_words"], "scheduled_words": ev["scheduled_words"],
+        "signals": {"sudden_words": ev["sudden_words"], "unexpected_outcome_words": ev["outcome_words"],
+                    "scheduled_words": ev["scheduled_words"],
                     "outlets_in_first_hours": {"hours": hours, "count": len(ev["outlets"])}},
     }
 
@@ -1113,6 +1119,8 @@ def main(argv: list[str] | None = None) -> int:
                 t = cfg["types"][c.type]
                 sig = signals(articles[c.url], cfg, c.types)
                 mark = ("突發字眼：" + "、".join(sig["sudden"][:3])) if sig["sudden"] else "無突發字眼"
+                if sig["outcome"]:
+                    mark += "；意外結果字眼：" + "、".join(sig["outcome"][:3])
                 if sig["scheduled"]:
                     mark += "；預排/分析字眼：" + "、".join(sig["scheduled"][:3])
                 print(f"{c.when.astimezone(TAIPEI):%m-%d %H:%M}  {t['code']} {t['name']}  {c.level}/{c.score}  "

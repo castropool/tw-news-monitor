@@ -248,11 +248,12 @@ def _event_of(db, url):
 def test_scheduled_or_analysis_reports_are_not_sudden(db):
     cfg = er.load_config()
     a = art("u", "學者分析：川習會後美對台軍售恐延宕", T0)
-    assert er.signals(a, cfg, ["taiwan_allied_security"]) == {"sudden": [], "scheduled": ["分析", "學者"]}
+    assert er.signals(a, cfg, ["taiwan_allied_security"]) == {"sudden": [], "outcome": [], "scheduled": ["分析", "學者"]}
     a = art("u", "含4080套PGK精準導引套件 M109A7自走砲2030年交付台灣", T0)
     assert er.signals(a, cfg, ["taiwan_allied_security"])["sudden"] == []
     a = art("u", "柯文哲案二審宣判 法院改判", T0)
-    assert er.signals(a, cfg, ["judicial_political_cases"])["scheduled"] == ["宣判"]
+    sig = er.signals(a, cfg, ["judicial_political_cases"])
+    assert sig["scheduled"] == ["宣判"] and sig["outcome"] == ["改判"]
     a = art("u", "北檢搜索約談 前市長涉貪案聲押", T0)
     assert er.signals(a, cfg, ["judicial_political_cases"])["sudden"] == ["搜索", "約談", "聲押"]
 
@@ -417,6 +418,22 @@ def test_sudden_rule_needs_topic_and_marker_without_scheduled_wording():
     assert er.sudden_types("海纜七法三讀 故意破壞海底電纜可處7年刑", cfg) == []           # no sudden marker
     assert er.sudden_types("海巡署年度記者會 盤點今年扣押大陸漁船", cfg) == []            # scheduled wording
     assert er.sudden_types("國台辦宣布制裁台獨頑固分子", cfg) == ["cross_strait_policy"]
+
+
+def test_unexpected_outcome_of_a_scheduled_event_counts(db, judge):
+    """User decision 2026-12-03: a verdict on an announced date is sudden when the outcome is unexpected."""
+    cfg = er.load_config()
+    assert er.sudden_types("柯文哲案二審宣判 改判無罪", cfg) == ["judicial_political_cases"]
+    assert er.sudden_types("柯文哲案二審宣判 維持原判", cfg) == []                # as expected: scheduled
+    assert "预排事件的意外结果" in er.judge_prompt() and "日期事前已公告不等于不突发" in er.judge_prompt()
+    later = T0 + timedelta(days=3)
+    db.save_articles([art("https://x/v", "柯文哲案二審宣判 改判無罪", later, source="中央社")])
+    judge.over = {"kind": "預排事件的意外結果", "reason": "一審判刑，二審改判無罪"}
+    out = er.run(db, now=later + timedelta(minutes=70), client=Writer(type="judicial_political_cases"),
+                 cfg=cfg)
+    sent = judge.calls[-1]["signals"]
+    assert sent["unexpected_outcome_words"] == ["改判", "無罪"] and sent["scheduled_words"] == ["宣判"]
+    assert len(out["written"]) == 1
 
 
 def test_scan_can_look_back_further_than_the_window(tmp_path, capsys):
