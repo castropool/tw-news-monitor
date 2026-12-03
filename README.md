@@ -235,6 +235,13 @@ python -m app.programs.combined status
   - 每条只发一次（表 `program_deliveries`）；`DISABLE_FEISHU_SEND` 仍可暂停发送，恢复后补发。
   - `PROGRAM_NOTIFIER=feishu`：研判消息使用独立渠道（只受 `PROGRAM_DISABLE_SEND` 暂停），适用于新闻简报仍由另一台机器发送、本机只发研判消息的过渡期；飞书设置缺失时只跳过发送，不影响新闻任务。
 
+### 重点事件报告（`app/event_reports.py`，默认关闭）
+
+- 依《重点新闻筛选标准与典型案例》第三部分（类型 05–08、10–16）：常规任务用 `config/importance_rules.yaml` 给近 48 小时的报导评分，达到「重要」且命中 `config/event_reports.yaml` 所列类型的报导按标题归并成事件；首篇出现 60 分钟后由强模型写约 1200 字的报告（本次变化、来龙去脉、直接影响、研判依据、后续节点与待核事项、时间记录、注释），每天最多 5 份。
+- 材料：事件的本次报导（含正文）、全文检索到的 180 天内背景报导、此前相关的事件报告；类型的采写要点与已知日程节点在 `config/event_reports.yaml`。
+- 自动检查（无引用、引用不存在、数字未见于所引材料或类型要点、内部术语）以 ⚠ 阻止核准；报告只写 `data/event_reports/`，核准后才可能发送（`PROGRAM_DELIVERY_KINDS` 含 `event`）。
+- 命令：`python -m app.event_reports scan|run|generate --url URL|list|approve --id ID --reviewer 名字|reject ...`；开启：`sudo scripts/enable_features.sh events`。
+
 ### 时效与重要度
 
 - `freshness.py`：`app/main.py` 中固定 90 分钟时效窗口内的为 fresh；`NEWS_CATCHUP_ENABLED=true` 时可对窗口外的新文章做补发（`NEWS_CATCHUP_MAX_MINUTES`，默认 720，且必须大于 90）。
@@ -337,6 +344,7 @@ tw-news-monitor-simple/
 | `PROGRAMS_TAGGING_ENABLED` / `PILOT_EXTRACTION_PROGRAMS` | 常规任务中的计划归类开关（默认关）、要抽取事实的计划（默认 `P4`） |
 | `WEEKLY_AUTO_DRAFT` / `WEEKLY_PROGRAMS` / `WEEKLY_DRAFT_HOUR` | 周日自动生成周报草稿（默认关）、计划列表（默认 `P4`）、时点（默认 9） |
 | `PROGRAM_DELIVERY_ENABLED` / `PROGRAM_DELIVERY_KINDS` / `DAILY_DIGEST_HOUR` | 研判消息发送开关（默认关）、发送种类（默认 `weekly`，可加 `daily`、`alert` 或 `all`）、每日摘要时点（默认 8） |
+| `EVENT_REPORTS_ENABLED` / `EVENT_REPORTS_DAILY_MAX` / `EVENT_REPORTS_MIN_LEVEL` | 重点事件报告开关（默认关）、每日上限（默认 5）、最低等级（默认 `important`）；`EVENT_REPORTS_DIR` 报告目录（默认 `data/event_reports`） |
 | `ASSESSMENT_ROOT` / `LEADS_ALLOWED_HOSTS` / `DAILY_ALERT_CLASSES` | 各计划周报与每日摘要目录（默认 `data/assessments`）、搜索提议允许的来源、每日警示类别 |
 | `PLA_ACTIVITY_ENABLED` / `PLA_ACTIVITY_LIST_URL` | 国防部共军动态日报采集开关（默认关）、列表页地址（默认 `https://www.mnd.gov.tw/news/plaactlist`） |
 | `AI_MODEL_FAST` / `AI_MODEL_STRONG` / `AI_CACHE_ENABLED` / `AI_CACHE_DAYS` | 两档模型、AI 回答缓存开关与天数（默认开、30 天） |

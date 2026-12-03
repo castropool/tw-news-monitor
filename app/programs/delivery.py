@@ -20,7 +20,8 @@ and does nothing until set:
     * ``daily``: the daily digest for yesterday, from ``DAILY_DIGEST_HOUR``
       (default 8);
     * ``alert``: new alerts (classes in ``DAILY_ALERT_CLASSES``) for today
-      and yesterday.
+      and yesterday;
+    * ``event``: approved event reports (``app/event_reports.py``).
   The daily digest is written locally (``data/assessments/daily/``) from the
   digest hour either way, so the analyst can judge it before it is sent.
 
@@ -56,7 +57,7 @@ from ..time_utils import TAIPEI
 
 logger = logging.getLogger(__name__)
 HEADER = "【台海戰略研判】"
-KINDS = ("weekly", "daily", "alert")
+KINDS = ("weekly", "daily", "alert", "event")
 
 
 def _flag(name: str) -> bool:
@@ -181,14 +182,21 @@ def approved_assessments() -> list[tuple[str, date, str]]:
     return out
 
 
+def _without_status(text: str) -> str:
+    """The draft's status line is for the analyst, not the readers."""
+    body = "\n".join(line for line in text.splitlines() if not line.startswith("> 狀態："))
+    return re.sub(r"\n{3,}", "\n\n", body).strip()
+
+
+def event_message(text: str) -> str:
+    return f"{HEADER}事件報告（已經分析員核准）\n\n{_without_status(text)}"
+
+
 def weekly_message(pid: str, week_end: date, text: str) -> str:
     if pid == "ALL":
         from .combined import TITLE
 
-        # The draft's status line is for the analyst, not the readers.
-        body = "\n".join(line for line in text.splitlines() if not line.startswith("> 狀態："))
-        body = re.sub(r"\n{3,}", "\n\n", body).strip()
-        return f"{HEADER}{TITLE}（已經分析員核准）截至 {week_end}\n\n{body}"
+        return f"{HEADER}{TITLE}（已經分析員核准）截至 {week_end}\n\n{_without_status(text)}"
     name = prog.program(pid)["name"]
     return f"{HEADER}{pid} {name} 週報（已經分析員核准）截至 {week_end}\n\n{text}"
 
@@ -222,6 +230,13 @@ def pending(conn: sqlite3.Connection, now: datetime, kinds: set[str] | None = No
             key = f"weekly:{pid}:{week_end}"
             if not already_sent(conn, key):
                 out.append((key, "weekly", weekly_message(pid, week_end, text)))
+    if "event" in kinds:
+        from .. import event_reports
+
+        for event_id, text in event_reports.approved_reports(conn):
+            key = f"event:{event_id}"
+            if not already_sent(conn, key):
+                out.append((key, "event", event_message(text)))
     local = now.astimezone(TAIPEI)
     if "alert" in kinds:
         for day in (local.date() - timedelta(days=1), local.date()):

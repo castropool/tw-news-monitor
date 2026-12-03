@@ -119,6 +119,17 @@ Python code from the old project.
 - 发送（`app/programs/delivery.py`）：只发已核准周报、每日摘要与即时警示，每条一次；草稿永不发送。2026-12-03 用户决定先只发周报：`PROGRAM_DELIVERY_KINDS` 默认 `weekly`，每日摘要仍写本地文件供分析员查看；`preview` 只预览不发送，`skip --key` 防止补发旧稿。
 - 新功能一律默认关闭；常规任务钩子失败不得阻断新闻交付。不要在没有分析员确认的情况下显示涉及具名个人的非正式关系或指控。
 
+## 重点事件报告（2026-12-03）
+
+- 用户要求：系统监测到《重点新闻筛选标准与典型案例》第三部分所列事件（05–08、10–16 类，对应
+  `config/importance_rules.yaml` 的同名规则）时，生成约 1200 字的报告，讲清来龙去脉。
+- `app/event_reports.py`：用现有 `importance.score_article` 重新评分近期报导（不改重要度规则）→ 按标题字对相似度归并
+  事件（同类型宽、跨类型严）→ 首篇出现 `settle_minutes` 后写作（强模型，经 `make_client`）→ ⚠ 检查 → 本地草稿 →
+  分析员核准 → 发送种类 `event`。表 `event_reports`、`event_report_articles` 懒创建（不进 `Database.connect()`）。
+- 各类型的采写要点、已知日程节点在 `config/event_reports.yaml`，提示词 `prompts/event_report.md`；09 全台县市长选情与
+  台南选情规则没有采写要点，不生成事件报告。
+- 默认关闭（`EVENT_REPORTS_ENABLED`）；失败不得阻断新闻交付；草稿永不发送。
+
 ## 选情研判功能已移除（2026-11-13）
 
 - 台南与新北的选情研判（research-driven 生产路径，以及 claim-centric /

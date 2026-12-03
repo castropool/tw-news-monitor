@@ -174,7 +174,7 @@ def test_default_sends_only_approved_weekly_reports(db, monkeypatch, tmp_path):
 
 def test_kinds_switch(monkeypatch):
     monkeypatch.setenv("PROGRAM_DELIVERY_KINDS", "all")
-    assert dl.delivery_kinds() == {"weekly", "daily", "alert"}
+    assert dl.delivery_kinds() == {"weekly", "daily", "alert", "event"}
     monkeypatch.setenv("PROGRAM_DELIVERY_KINDS", "weekly, alert, bogus")
     assert dl.delivery_kinds() == {"weekly", "alert"}
 

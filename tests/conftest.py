@@ -8,5 +8,7 @@ def _isolated_ai_ledger(tmp_path, monkeypatch):
     monkeypatch.delenv("AI_MONTHLY_BUDGET_USD", raising=False)
     # No real page downloads from end-to-end run tests.
     monkeypatch.setenv("ARTICLE_TEXT_INSCOPE_FETCH_MAX", "0")
+    monkeypatch.setenv("EVENT_REPORTS_FETCH_TEXT", "false")
+    monkeypatch.setenv("EVENT_REPORTS_DIR", str(tmp_path / "event_reports"))
     monkeypatch.setenv("ASSESSMENT_DIR", str(tmp_path / "assessments"))
     monkeypatch.setenv("ASSESSMENT_ROOT", str(tmp_path / "assessment_root"))

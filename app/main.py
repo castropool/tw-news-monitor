@@ -70,6 +70,7 @@ from .source_health import SourceHealthStore, SourceOutcome
 from .settings import get_settings, load_environment
 from .news_pipeline import run_delivery_core
 from .military import pla_activity
+from . import event_reports
 from .pilot import claims as pilot_claims
 from .programs import delivery as program_delivery
 from .programs import tagging as program_tagging
@@ -1943,6 +1944,11 @@ def main() -> None:
         claims_run = pilot_claims.run_safe(db)
         if claims_run.get("status") in ("ok", "budget_exceeded"):
             print(f"  [OK] Pilot claims: {claims_run}")
+        # Event reports for key events (EVENT_REPORTS_ENABLED); local drafts only; never blocks news.
+        event_run = event_reports.run_safe(db)
+        if event_run.get("written") or event_run.get("opened"):
+            print(f"  [OK] Event reports: opened={event_run.get('opened')} joined={event_run.get('joined')} "
+                  f"written={len(event_run.get('written') or [])}")
         # Weekly auto-drafts and Feishu delivery of approved assessments, daily
         # digest and alerts (WEEKLY_AUTO_DRAFT, PROGRAM_DELIVERY_ENABLED); never blocks news.
         delivery_run = program_delivery.run_safe(db)
