@@ -124,16 +124,20 @@ Python code from the old project.
 - 用户要求：系统监测到《重点新闻筛选标准与典型案例》第三部分所列事件（05–08、10–16 类，对应
   `config/importance_rules.yaml` 的同名规则）时，生成约 1200 字的报告，讲清来龙去脉。
 - 用户随后决定（同日）：出具报告的事件须具**突发性**，标准与重点新闻不同（按计划推进的进度报道，如 M109A7 交运时程，不写）。
-  门槛在 `config/event_reports.yaml` 的 `suddenness` 与各类型 `sudden_markers`：突发标记（且该篇标题无预排/分析字样）＋
-  首报后 `burst_hours` 内 `min_sources` 家媒体或官方来源；超时仍不满足记 `not_sudden`。
+  再随后（同日）用户指出：突发事件标题不一定有「惊传」之类字眼，台湾媒体众多、小事也常被多家报导，所以字眼与媒体家数
+  都不作门槛。现由快速模型判定（`judge_event`，提示词 `prompts/event_suddenness.md`，经 `make_client("event_suddenness", "fast")`）：
+  读本事件报导、首报前 `prior_days` 天同主题报导（看事前是否预告）、该类型 focus 与 nodes，答「是否突发（是/否/待定）」
+  与「是否属该类型重点（是/否）」并给类别与理由；两项皆是才写，否即定案（`not_sudden` / `not_key`），待定在新报导并入后
+  再判，直到过期。判定存 `event_reports.judgment`，报导数不变不重判。字眼与媒体家数只作提示，不要改回硬门槛。
 - 事件报告另有突发规则（各类型 `topics` + `sudden_markers` 同在标题），与重要度规则并行发现事件；只用于事件报告，
   不改 `config/importance_rules.yaml`（新闻简报重点新闻不受影响）。回归测试用 2025 年 2 月宏泰轮拖断台澎海缆的真实标题。
 - `app/event_reports.py`：用现有 `importance.score_article` 重新评分近期报导（不改重要度规则）→ 按标题字对相似度归并
-  事件（同类型宽、跨类型严）→ 突发门槛 → 首篇出现 `settle_minutes` 后写作（强模型，经 `make_client`）→ ⚠ 检查 → 本地草稿 →
+  事件（同类型宽、跨类型严）→ 首篇出现 `settle_minutes` 后模型判定突发与重点 → 写作（强模型，经 `make_client`）→ ⚠ 检查 → 本地草稿 →
   分析员核准 → 发送种类 `event`。表 `event_reports`、`event_report_articles` 懒创建（不进 `Database.connect()`）。
 - 各类型的采写要点、已知日程节点在 `config/event_reports.yaml`，提示词 `prompts/event_report.md`；09 全台县市长选情与
   台南选情规则没有采写要点，不生成事件报告。
 - 默认关闭（`EVENT_REPORTS_ENABLED`）；失败不得阻断新闻交付；草稿永不发送。
+- 分析员回看：`review --hours N` 在内存事件表里按时间重演分组与判定，不写 news.db 的事件表；`judge --url` 只判定不写作。
 
 ## 选情研判功能已移除（2026-11-13）
 

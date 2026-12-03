@@ -17,14 +17,17 @@ the news run):
    titles share enough character pairs; otherwise it opens a new event.
    Tables ``event_reports`` and ``event_report_articles`` (created here, not
    in Database.connect()) remember which article went where.
-3. Suddenness (user decision 2026-12-03: a report is for an unexpected event,
-   a stricter bar than "key news"; a scheduled delivery update such as the
-   M109A7 timetable does not qualify).  An event qualifies when (a) one of
-   its reports has a sudden-event marker (the type's ``sudden_markers`` or the
-   general ``breaking_markers``) and no scheduled/analysis marker in its title,
-   and (b) within ``burst_hours`` of the first report at least ``min_sources``
-   outlets reported it, or an official source did.  An event that still fails
-   ``burst_hours`` after its first report is marked ``not_sudden``.
+3. Judge (user decisions 2026-12-03: a report is for a sudden event, a
+   stricter bar than "key news" — a scheduled delivery update such as the
+   M109A7 timetable does not qualify; and neither headline words like 驚傳 nor
+   the number of outlets decide it, since sudden events are often reported
+   plainly and Taiwan's many outlets also cover small matters).  Once the
+   first report is ``settle_minutes`` old, the fast-tier model reads the
+   event's reports, reports on the same subject in the ``prior_days`` before
+   (did they announce it?), the type's focus and known dates, and the word
+   hints, and answers: sudden (是/否/待定) and key for its type (是/否), with a
+   kind and a one-line reason.  否 is final (``not_sudden`` / ``not_key``);
+   待定 is asked again when more reports join, until the event expires.
 4. Write: a qualifying event is written once its first report is ``settle_minutes``
    old, so other outlets' reports join it first; at most ``daily_max`` a day
    (Taipei), most important first.  Events left unwritten for
@@ -41,9 +44,11 @@ the news run):
 
 CLI::
 
-    python -m app.event_reports scan              # what would trigger now (writes nothing)
+    python -m app.event_reports scan [--hours N]  # candidate articles and word hints (no model, writes nothing)
+    python -m app.event_reports review --hours N  # replay: which events would get a report, and why
     python -m app.event_reports run               # one detection + writing pass
-    python -m app.event_reports generate --url URL [--force]   # --force skips the suddenness gate
+    python -m app.event_reports judge --url URL   # judge one article's event, no writing
+    python -m app.event_reports generate --url URL [--force]   # --force writes even if not judged sudden
     python -m app.event_reports list
     python -m app.event_reports approve --id evr_… --reviewer NAME
     python -m app.event_reports reject --id evr_… --reviewer NAME
@@ -74,6 +79,7 @@ logger = logging.getLogger(__name__)
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG_PATH = ROOT / "config" / "event_reports.yaml"
 PROMPT_PATH = ROOT / "prompts" / "event_report.md"
+JUDGE_PROMPT_PATH = ROOT / "prompts" / "event_suddenness.md"
 RULES_PATH = ROOT / "config" / "importance_rules.yaml"
 LEVELS = {"normal": 0, "important": 1, "critical": 2}
 PARTS = (("change", "事件經過"), ("background", "來龍去脈"), ("impact", "各方反應與直接影響"),
@@ -134,12 +140,15 @@ def ensure_tables(conn: sqlite3.Connection) -> None:
             folder TEXT,
             attempts INTEGER NOT NULL DEFAULT 0,
             error TEXT,
-            sudden TEXT
+            sudden TEXT,
+            judgment TEXT
         )
         """
     )
-    if "sudden" not in {r[1] for r in conn.execute("PRAGMA table_info(event_reports)")}:
-        conn.execute("ALTER TABLE event_reports ADD COLUMN sudden TEXT")
+    have = {r[1] for r in conn.execute("PRAGMA table_info(event_reports)")}
+    for column in ("sudden", "judgment"):      # added after the first release
+        if column not in have:
+            conn.execute(f"ALTER TABLE event_reports ADD COLUMN {column} TEXT")
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS event_report_articles (
@@ -384,48 +393,167 @@ def signals(article, cfg: dict, types) -> dict:
             "scheduled": _found(article.title, sd.get("scheduled_markers"))}
 
 
-def _official(source_name: str, rules: dict) -> bool:
-    from .importance import _official_source_bonus
-
-    return _official_source_bonus(source_name or "", rules.get("scoring") or {}) > 0
+def _when(a) -> datetime | None:
+    return _aware(a.published_at) or _aware(a.fetched_at)
 
 
-def assess(db, event_id: str, cfg: dict, now: datetime, *, rules: dict | None = None) -> dict:
-    """Whether the event is sudden enough for a report; ``final`` once the burst window has passed."""
-    conn = db.conn
+def _terms(members: list, etype: str, cfg: dict, rules: dict) -> list[str]:
+    """Search terms for earlier reports: the rule's subject + action pairs, else the type's topic words."""
+    by_id = {r.get("id"): r for r in rules.get("rules") or []}
+    topics = ((cfg.get("types") or {}).get(etype) or {}).get("topics")
+    terms: list[str] = []
+    for a in members:
+        for t in _match_terms(by_id.get(etype, {}), f"{a.title} {a.summary or ''}") or _found(a.title, topics)[:2]:
+            if t not in terms:
+                terms.append(t)
+    return terms
+
+
+def _members(db, conn: sqlite3.Connection, event_id: str, until: datetime | None = None) -> list:
+    """The event's reports in time order; only those out by ``until`` when given."""
+    urls = [r[0] for r in conn.execute("SELECT url FROM event_report_articles WHERE event_id = ?", (event_id,))]
+    far = datetime.max.replace(tzinfo=timezone.utc)
+    found = [a for a in _articles(db, urls) if until is None or (_when(a) or far) <= until]
+    return sorted(found, key=lambda a: (_when(a) or far, a.url))
+
+
+def evidence(db, event_id: str, cfg: dict, *, conn: sqlite3.Connection | None = None,
+             members: list | None = None, until: datetime | None = None, rules: dict | None = None) -> dict:
+    """What the suddenness judgment reads: the reports so far, earlier reports on the subject, word hints.
+
+    Words and outlet counts are hints only (user, 2026-12-03): a sudden event's
+    headline need not say 驚傳, and in Taiwan's crowded media small matters are
+    widely reported too.
+    """
+    conn = conn or db.conn
     sd = cfg.get("suddenness") or {}
-    burst = timedelta(hours=float(sd.get("burst_hours", 6)))
     etype, first_seen = conn.execute("SELECT type, first_seen FROM event_reports WHERE event_id = ?",
                                      (event_id,)).fetchone()
     rows = conn.execute("SELECT url, type FROM event_report_articles WHERE event_id = ?", (event_id,)).fetchall()
-    types = {etype, *(r[1] for r in rows)}
-    members = _articles(db, [r[0] for r in rows])
-    start = _aware(first_seen) or now
-    rules = rules or _rules()
-    reasons, missing = [], []
-    marked = []
+    members = members if members is not None else _members(db, conn, event_id, until)
+    start = _aware(first_seen) or datetime.now(timezone.utc)
+    types = [etype] + sorted({r[1] for r in rows} - {etype})
+    sudden: list[str] = []
+    scheduled: list[str] = []
     for a in members:
         sig = signals(a, cfg, types)
-        if sig["sudden"] and not sig["scheduled"]:
-            marked.append(f"「{'、'.join(sig['sudden'][:3])}」（{a.source_name}《{a.title}》）")
-        elif sig["scheduled"]:
-            missing.append(f"《{a.title}》屬預排或分析報導（{'、'.join(sig['scheduled'][:3])}）")
-    if marked:
-        reasons.append("突發標記：" + "；".join(marked[:2]))
+        sudden += [w for w in sig["sudden"] if w not in sudden]
+        scheduled += [w for w in sig["scheduled"] if w not in scheduled]
+    hours = float(sd.get("burst_hours", 6))
+    outlets = sorted({a.source_name for a in members
+                      if a.source_name and (_when(a) or start) <= start + timedelta(hours=hours)})
+    earlier = related(db, _terms(members, etype, cfg, rules or _rules())[:4], before=start,
+                      days=int(sd.get("prior_days", 14)), exclude={r[0] for r in rows},
+                      limit=int(sd.get("max_earlier", 8)))
+    return {"event_id": event_id, "type": etype, "types": types, "first_seen": start, "members": members,
+            "sudden_words": sudden, "scheduled_words": scheduled, "outlets": outlets, "earlier": earlier}
+
+
+def _stamp(a) -> str:
+    w = _when(a)
+    return w.astimezone(TAIPEI).strftime("%Y-%m-%d %H:%M") if w else ""
+
+
+def judge_payload(ev: dict, cfg: dict) -> dict:
+    types = cfg.get("types") or {}
+    t = types.get(ev["type"]) or {}
+    hours = (cfg.get("suddenness") or {}).get("burst_hours", 6)
+    return {
+        "event_type": {"name": t.get("name"), "focus": t.get("focus"), "nodes": t.get("nodes") or []},
+        "other_types": [types[x].get("name") for x in ev["types"][1:] if x in types],
+        "reports": [{"n": i + 1, "source_name": a.source_name, "time": _stamp(a), "title": a.title,
+                     "summary": (a.summary or "")[:200]} for i, a in enumerate(ev["members"][:10])],
+        "earlier_reports": [{"date": _stamp(a)[:10], "source_name": a.source_name, "title": a.title}
+                            for a in ev["earlier"]],
+        "signals": {"sudden_words": ev["sudden_words"], "scheduled_words": ev["scheduled_words"],
+                    "outlets_in_first_hours": {"hours": hours, "count": len(ev["outlets"])}},
+    }
+
+
+def _yes_no(value, *, unsure: str) -> str:
+    v = str(value or "").strip().lower()
+    if v in ("是", "yes", "true", "y", "1"):
+        return "是"
+    if v in ("否", "no", "false", "n", "0"):
+        return "否"
+    return unsure
+
+
+def parse_judgment(result: dict) -> dict:
+    return {"sudden": _yes_no(result.get("sudden"), unsure="待定"),
+            "significant": _yes_no(result.get("significant"), unsure="待定"),
+            "kind": rpt._tidy(result.get("kind")) or "未分類",
+            "reason": rpt._tidy(result.get("reason"))[:120]}
+
+
+def outcome(j: dict) -> str:
+    """write | not_sudden | not_key | wait"""
+    if j.get("sudden") == "否":
+        return "not_sudden"
+    if j.get("sudden") == "是" and j.get("significant") == "否":
+        return "not_key"
+    if j.get("sudden") == "是" and j.get("significant") == "是":
+        return "write"
+    return "wait"
+
+
+def _reasons(j: dict, ev: dict, cfg: dict) -> list[str]:
+    days = int((cfg.get("suddenness") or {}).get("prior_days", 14))
+    head = f"{j['kind']}：{j['reason']}" if j["reason"] else j["kind"]
+    lines = [{"write": "", "not_sudden": "非突發｜", "not_key": "不屬重點｜", "wait": "待定｜"}[outcome(j)] + head]
+    if ev["earlier"]:
+        last = ev["earlier"][-1]
+        lines.append(f"首報前{days}天內同主題報導 {len(ev['earlier'])} 篇（最近：{last.source_name}《{last.title}》）")
     else:
-        missing.insert(0, "沒有突發標記")
-    within = [a for a in members if (_aware(a.published_at) or _aware(a.fetched_at) or start) <= start + burst]
-    outlets = sorted({a.source_name for a in within if a.source_name})
-    official = sorted({o for o in outlets if _official(o, rules)})
-    hours = f"{float(sd.get('burst_hours', 6)):g}"
-    if len(outlets) >= int(sd.get("min_sources", 2)):
-        reasons.append(f"首報後{hours}小時內 {len(outlets)} 家媒體報導（{'、'.join(outlets[:5])}）")
-    elif official:
-        reasons.append(f"官方來源發布（{'、'.join(official)}）")
-    else:
-        missing.append(f"首報後{hours}小時內只有 {len(outlets)} 家媒體報導，且無官方來源")
-    ok = bool(marked) and len(reasons) == 2
-    return {"ok": ok, "final": ok or now >= start + burst, "reasons": reasons, "missing": [] if ok else missing}
+        lines.append(f"首報前{days}天內沒有同主題報導")
+    return lines
+
+
+def judge_prompt() -> str:
+    return JUDGE_PROMPT_PATH.read_text(encoding="utf-8")
+
+
+def _judge_client():
+    from .ai_client import make_client
+
+    return make_client("event_suddenness", "fast")
+
+
+def _loads(raw) -> dict | None:
+    try:
+        value = json.loads(raw) if raw else None
+    except ValueError:
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def judge_event(db, event_id: str, cfg: dict, now: datetime, *, client=None, conn: sqlite3.Connection | None = None,
+                until: datetime | None = None, rules: dict | None = None) -> dict:
+    """Is the event sudden, and a key one?  Asked again only when new reports have joined it.
+
+    Returns the judgment (``sudden`` / ``significant``: 是, 否 or 待定; ``kind``;
+    ``reason``; ``reasons`` for display), or ``{"error": …}`` when no model answered.
+    """
+    conn = conn or db.conn
+    members = _members(db, conn, event_id, until)
+    row = conn.execute("SELECT judgment FROM event_reports WHERE event_id = ?", (event_id,)).fetchone()
+    stored = _loads(row[0] if row else None)
+    if stored and stored.get("n") == len(members):
+        return stored
+    ev = evidence(db, event_id, cfg, conn=conn, members=members, rules=rules)
+    client = client if client is not None else _judge_client()
+    if client is None:
+        return {"error": "未配置模型"}
+    result = client.analyze(judge_prompt(), json.dumps(judge_payload(ev, cfg), ensure_ascii=False))
+    if result.get("status") != "success":
+        return {"error": str(result.get("error") or "模型呼叫失敗")}
+    j = parse_judgment(result)
+    j.update(n=len(members), judged_at=now.isoformat(), model=getattr(client, "model", None))
+    j["reasons"] = _reasons(j, ev, cfg)
+    conn.execute("UPDATE event_reports SET judgment = ?, sudden = ? WHERE event_id = ?",
+                 (json.dumps(j, ensure_ascii=False), json.dumps(j["reasons"], ensure_ascii=False), event_id))
+    conn.commit()
+    return j
 
 
 # ── material for one report ──────────────────────────────────────────
@@ -508,16 +636,7 @@ def gather(db, event_id: str, cfg: dict, now: datetime, *, fetch: bool | None = 
 
         n = len(members)
         article_text.fetch_missing(db, members, max_fetch=n, inscope_max=n)
-    rules = _rules()
-    by_id = {r.get("id"): r for r in rules.get("rules") or []}
-    terms: list[str] = []
-    topics = ((cfg.get("types") or {}).get(etype) or {}).get("topics")
-    for a in members:
-        found = _match_terms(by_id.get(etype, {}), f"{a.title} {a.summary or ''}") or _found(a.title, topics)[:2]
-        for t in found:
-            if t not in terms:
-                terms.append(t)
-    background = related(db, terms[:4], before=_aware(first_seen) or now, days=int(s.get("related_days", 180)),
+    background = related(db, _terms(members, etype, cfg, _rules())[:4], before=_aware(first_seen) or now, days=int(s.get("related_days", 180)),
                          exclude=set(urls), limit=int(s.get("max_related", 10)))
     limit = int(s.get("text_chars", 2500))
     sources = [_source(i + 1, "本次報導", a, _text(db, a.url, limit)) for i, a in enumerate(members)]
@@ -770,7 +889,8 @@ def written_today(conn: sqlite3.Connection, now: datetime) -> int:
     return conn.execute("SELECT COUNT(*) FROM event_reports WHERE generated_at >= ?", (start,)).fetchone()[0]
 
 
-def run(db, *, now: datetime | None = None, client=None, cfg: dict | None = None, fetch: bool | None = None) -> dict:
+def run(db, *, now: datetime | None = None, client=None, judge=None, cfg: dict | None = None,
+        fetch: bool | None = None) -> dict:
     now = now or datetime.now(timezone.utc)
     cfg = cfg or load_config()
     s = cfg["settings"]
@@ -786,28 +906,33 @@ def run(db, *, now: datetime | None = None, client=None, cfg: dict | None = None
         "SELECT event_id FROM event_reports WHERE status = 'pending' AND first_seen <= ? AND attempts < 3 "
         "ORDER BY CASE level WHEN 'critical' THEN 0 ELSE 1 END, score DESC, first_seen", (settle,)).fetchall()
     room = max(0, int(s.get("daily_max", 5)) - written_today(conn, now))
-    written, not_sudden, waiting = [], 0, 0
+    written, waiting, decided = [], 0, {"not_sudden": 0, "not_key": 0}
     rules = _rules()
     for (event_id,) in due:
-        verdict = assess(db, event_id, cfg, now, rules=rules)
-        if not verdict["ok"]:
-            if verdict["final"]:
-                conn.execute("UPDATE event_reports SET status = 'not_sudden', sudden = ? WHERE event_id = ?",
-                             (json.dumps(verdict["missing"], ensure_ascii=False), event_id))
-                conn.commit()
-                not_sudden += 1
-            else:
-                waiting += 1
-            continue
         if len(written) >= room:
             break
-        conn.execute("UPDATE event_reports SET sudden = ? WHERE event_id = ?",
-                     (json.dumps(verdict["reasons"], ensure_ascii=False), event_id))
-        result = generate(db, event_id, cfg, now, client=client, fetch=fetch, sudden=verdict["reasons"])
+        j = judge_event(db, event_id, cfg, now, client=judge, rules=rules)
+        if j.get("error"):
+            conn.execute("UPDATE event_reports SET attempts = attempts + 1, error = ? WHERE event_id = ?",
+                         (f"突發判定失敗：{j['error']}", event_id))
+            conn.commit()
+            if j["error"] == "budget_exceeded":
+                break
+            continue
+        verdict = outcome(j)
+        if verdict in decided:
+            conn.execute("UPDATE event_reports SET status = ? WHERE event_id = ?", (verdict, event_id))
+            conn.commit()
+            decided[verdict] += 1
+            continue
+        if verdict == "wait":       # asked again when more reports join, until the event expires
+            waiting += 1
+            continue
+        result = generate(db, event_id, cfg, now, client=client, fetch=fetch, sudden=j["reasons"])
         written.append(result)
         if result.get("error") == "budget_exceeded":
             break
-    out.update(expired=expired, due=len(due), not_sudden=not_sudden, waiting=waiting, written=written)
+    out.update(expired=expired, due=len(due), **decided, waiting=waiting, written=written)
     return out
 
 
@@ -868,6 +993,78 @@ def approved_reports(conn: sqlite3.Connection) -> list[tuple[str, str]]:
     return out
 
 
+# ── replay for the analyst ───────────────────────────────────────────
+
+VERDICT_LABELS = {"write": "寫報告", "not_sudden": "非突發", "not_key": "不屬重點", "wait": "待定", "error": "判定失敗"}
+
+
+def review(db, cfg: dict, now: datetime, *, hours: int, limit: int = 80, judge=None) -> list[dict]:
+    """Replay the last ``hours`` as the regular run would have seen them.
+
+    Candidates are grouped step by step in time order, and each event is judged
+    with the reports out ``settle_minutes`` after its first one (again at
+    ``expire_hours`` if undecided).  Uses a throwaway in-memory event table:
+    nothing is written to the news database's event tables.  At most ``limit``
+    events, the most recent ones.
+    """
+    s = cfg["settings"]
+    found = sorted(recent_candidates(db, {**cfg, "settings": {**s, "window_hours": hours}}, now),
+                   key=lambda c: (c.when, c.url))
+    mem = sqlite3.connect(":memory:")
+    ensure_tables(mem)
+    step, i = timedelta(hours=2), 0
+    t = found[0].when if found else now
+    while i < len(found):
+        t += step
+        batch = []
+        while i < len(found) and found[i].when <= t:
+            batch.append(found[i])
+            i += 1
+        if batch:
+            assign(mem, batch, cfg, t)
+    rules = _rules()
+    settle = timedelta(minutes=int(s.get("settle_minutes", 60)))
+    late = timedelta(hours=int(s.get("expire_hours", 24)))
+    out = []
+    for event_id, etype, title, first_seen in mem.execute(
+            "SELECT event_id, type, title, first_seen FROM event_reports ORDER BY first_seen DESC LIMIT ?",
+            (limit,)).fetchall():
+        start = _aware(first_seen)
+        j: dict = {}
+        for at in (start + settle, start + late):
+            j = judge_event(db, event_id, cfg, at, client=judge, conn=mem, until=at, rules=rules)
+            if j.get("error") or outcome(j) != "wait":
+                break
+        n = mem.execute("SELECT COUNT(*) FROM event_report_articles WHERE event_id = ?", (event_id,)).fetchone()[0]
+        out.append({"event_id": event_id, "type": etype, "title": title, "first_seen": start, "articles": n,
+                    "verdict": "error" if j.get("error") else outcome(j), "judgment": j})
+        if j.get("error") == "budget_exceeded":
+            break
+    mem.close()
+    return sorted(out, key=lambda r: r["first_seen"])
+
+
+def verdict_text(j: dict) -> str:
+    if j.get("error"):
+        return f"突發判定：失敗（{j['error']}）"
+    return "突發判定：" + ("通過｜" if outcome(j) == "write" else "") + "；".join(j.get("reasons") or [])
+
+
+def _event_for_url(db, cfg: dict, url: str, now: datetime) -> str | None:
+    """Put one article's event in the event table (any level) and return its id."""
+    article = db.get_articles_by_urls([url]).get(url)
+    if article is None:
+        print(f"!! article not found: {url}")
+        return None
+    c = classify(article, {**cfg, "settings": {**cfg["settings"], "min_level": "normal"}}, _rules(),
+                 _international())
+    if c is None:
+        print("!! this article matches none of the configured event types")
+        return None
+    assign(db.conn, [c], cfg, now)
+    return db.conn.execute("SELECT event_id FROM event_report_articles WHERE url = ?", (url,)).fetchone()[0]
+
+
 # ── CLI ───────────────────────────────────────────────────────────────
 
 
@@ -876,10 +1073,16 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="cmd", required=True)
     sc = sub.add_parser("scan", help="list the recent articles that would trigger a report; writes nothing")
     sc.add_argument("--hours", type=int, help="look back this many hours instead of the configured window")
+    rv = sub.add_parser("review", help="replay a past period: which events would have got a report, and why "
+                                       "(asks the fast model; writes no events)")
+    rv.add_argument("--hours", type=int, default=168)
+    rv.add_argument("--limit", type=int, default=80, help="judge at most this many events, the most recent")
     sub.add_parser("run", help="one detection and writing pass (as in the regular run)")
+    jd = sub.add_parser("judge", help="judge the event of one article (sudden? key?) without writing")
+    jd.add_argument("--url", required=True)
     g = sub.add_parser("generate", help="write a report now for the event of one article")
     g.add_argument("--url", required=True)
-    g.add_argument("--force", action="store_true", help="write even if the event does not pass the suddenness gate")
+    g.add_argument("--force", action="store_true", help="write even if the event is not judged sudden and key")
     sub.add_parser("list", help="events and their status")
     for name in ("approve", "reject"):
         p = sub.add_parser(name)
@@ -909,35 +1112,39 @@ def main(argv: list[str] | None = None) -> int:
             for c in sorted(found, key=lambda c: c.when):
                 t = cfg["types"][c.type]
                 sig = signals(articles[c.url], cfg, c.types)
-                mark = ("突發：" + "、".join(sig["sudden"][:3])) if sig["sudden"] else "無突發標記"
+                mark = ("突發字眼：" + "、".join(sig["sudden"][:3])) if sig["sudden"] else "無突發字眼"
                 if sig["scheduled"]:
-                    mark += "；預排/分析：" + "、".join(sig["scheduled"][:3])
+                    mark += "；預排/分析字眼：" + "、".join(sig["scheduled"][:3])
                 print(f"{c.when.astimezone(TAIPEI):%m-%d %H:%M}  {t['code']} {t['name']}  {c.level}/{c.score}  "
                       f"{c.source_name}《{c.title}》  [{mark}]")
             print(f"{len(found)} article(s) in the last {cfg['settings'].get('window_hours')}h: "
-                  f"{cfg['settings'].get('min_level')} or above, or a sudden title, in configured types.")
+                  f"{cfg['settings'].get('min_level')} or above, or a sudden title, in configured types. "
+                  "Words are hints only; `review` or `judge` asks the model whether an event is sudden and key.")
+        elif args.cmd == "review":
+            results = review(db, cfg, now, hours=args.hours, limit=args.limit)
+            for r in results:
+                t = cfg["types"].get(r["type"]) or {}
+                print(f"{r['first_seen'].astimezone(TAIPEI):%m-%d %H:%M}  {t.get('code', '?')} {t.get('name', r['type'])}  "
+                      f"{r['articles']}篇  【{VERDICT_LABELS[r['verdict']]}】{r['title']}")
+                print("    " + verdict_text(r["judgment"]).removeprefix("突發判定："))
+            counts = {label: sum(1 for r in results if r["verdict"] == key) for key, label in VERDICT_LABELS.items()}
+            print(f"{len(results)} event(s) in the last {args.hours}h: "
+                  + "，".join(f"{label} {n}" for label, n in counts.items() if n))
         elif args.cmd == "run":
             print(json.dumps(run(db, now=now, cfg=cfg), ensure_ascii=False, indent=2))
-        elif args.cmd == "generate":
-            article = db.get_articles_by_urls([args.url]).get(args.url)
-            if article is None:
-                print(f"!! article not found: {args.url}")
+        elif args.cmd in ("judge", "generate"):
+            event_id = _event_for_url(db, cfg, args.url, now)
+            if event_id is None:
                 return 1
-            c = classify(article, {**cfg, "settings": {**cfg["settings"], "min_level": "normal"}}, _rules(),
-                         _international())
-            if c is None:
-                print("!! this article matches none of the configured event types")
+            j = judge_event(db, event_id, cfg, now)
+            print(f"{event_id}  " + verdict_text(j))
+            ok = not j.get("error") and outcome(j) == "write"
+            if args.cmd == "judge":
+                return 0
+            if not ok and not args.force:
+                print("!! not written: the event is not judged sudden and key (use --force to write anyway)")
                 return 1
-            assign(conn, [c], cfg, now)
-            event_id = conn.execute("SELECT event_id FROM event_report_articles WHERE url = ?",
-                                    (args.url,)).fetchone()[0]
-            verdict = assess(db, event_id, cfg, now)
-            print("突發判定：" + ("通過" if verdict["ok"] else "未通過") + "｜"
-                  + "；".join(verdict["reasons"] + verdict["missing"]))
-            if not verdict["ok"] and not args.force:
-                print("!! not written: the event does not pass the suddenness gate (use --force to write anyway)")
-                return 1
-            print(json.dumps(generate(db, event_id, cfg, now, sudden=verdict["reasons"] or ["分析員指定（--force）"]),
+            print(json.dumps(generate(db, event_id, cfg, now, sudden=j["reasons"] if ok else ["分析員指定（--force）"]),
                              ensure_ascii=False, indent=2))
         elif args.cmd == "list":
             rows = conn.execute("SELECT event_id, status, type, level, score, title, folder, sudden FROM event_reports "
