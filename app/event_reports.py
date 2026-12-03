@@ -211,8 +211,30 @@ def _match_terms(rule: dict, text: str) -> list[str]:
     return terms
 
 
+SUDDEN_RULE_SCORE = 70
+
+
+def sudden_types(title: str, cfg: dict) -> list[str]:
+    """Types whose topic word and sudden marker both appear in the title (and no scheduled wording).
+
+    The event reports' own detection path, alongside the importance rules: the
+    real February 2025 cable cut ("中資貨輪疑拖斷台澎3號海纜") scored 0 there
+    because the rule says 海底光纜/割斷 where reporters wrote 海纜/拖斷.
+    """
+    sd = cfg.get("suddenness") or {}
+    if _found(title, sd.get("scheduled_markers")):
+        return []
+    general = sd.get("breaking_markers") or []
+    out = []
+    for tid, t in (cfg.get("types") or {}).items():
+        if t.get("topics") and _found(title, t["topics"]) and _found(title, list(t.get("sudden_markers") or []) + general):
+            out.append(tid)
+    return out
+
+
 def classify(article, cfg: dict, rules: dict, international: dict | None = None) -> Candidate | None:
-    """A Candidate when the article is a configured event type at the minimum level."""
+    """A Candidate when the article is a configured event type, found by the importance rules at the
+    minimum level or by the sudden-event rule (topic word + sudden marker in the title)."""
     from .importance import score_article
 
     if not getattr(article, "title", None) or not getattr(article, "url", None):
@@ -221,18 +243,22 @@ def classify(article, cfg: dict, rules: dict, international: dict | None = None)
                            article.summary or "", rules, international_config=international)
     types = cfg.get("types") or {}
     wanted = LEVELS.get(cfg["settings"].get("min_level", "important"), 1)
-    if LEVELS.get(result.level, 0) < wanted:
-        return None
-    matched = [r for r in result.matched_rules if r in types]
+    by_rules = [r for r in result.matched_rules if r in types] if LEVELS.get(result.level, 0) >= wanted else []
+    by_sudden = sudden_types(article.title, cfg)
+    matched = list(dict.fromkeys(by_sudden + by_rules))
     if not matched:
         return None
+    level, score = (result.level, int(result.score)) if by_rules else ("important", SUDDEN_RULE_SCORE)
     by_id = {r.get("id"): r for r in rules.get("rules") or []}
     main = matched[0]
     when = _aware(article.published_at) or _aware(article.fetched_at) or datetime.now(timezone.utc)
+    text = f"{article.title} {article.summary or ''}"
+    terms = _match_terms(by_id.get(main, {}), text) if main in by_rules else []
+    if not terms:   # found by the sudden rule: search the background by its topic words
+        terms = _found(article.title, types[main].get("topics"))[:2]
     return Candidate(url=article.url, title=article.title, source_name=article.source_name or "",
                      category=article.category or "", summary=article.summary or "", when=when,
-                     type=main, types=matched, score=int(result.score), level=result.level,
-                     terms=_match_terms(by_id.get(main, {}), f"{article.title} {article.summary or ''}"))
+                     type=main, types=matched, score=score, level=level, terms=terms)
 
 
 _PUNCT_RE = re.compile(r"[\s\W_]+", re.UNICODE)
@@ -243,8 +269,12 @@ def _pairs(title: str) -> set[str]:
     return {text[i:i + 2] for i in range(len(text) - 1)}
 
 
-SAME_TYPE = {"threshold": 0.25, "min_shared": 3}
+SAME_TYPE = {"threshold": 0.25, "min_shared": 4}
 OTHER_TYPE = {"threshold": 0.45, "min_shared": 4}
+# Against everything an event's headlines have said so far: follow-ups name the
+# event in new words ("中國船長涉毀海纜遭聲押 卓榮泰：…" after "涉扯斷台澎3號海底電纜
+# …宏泰號船長遭聲押"), so a share of the new title's pairs is enough.
+EVENT_VOCAB = {"threshold": 0.2, "min_shared": 4}
 
 
 def similar(a: str, b: str, *, threshold: float = 0.45, min_shared: int = 4) -> bool:
@@ -270,15 +300,31 @@ def assign(conn: sqlite3.Connection, candidates: list[Candidate], cfg: dict, now
     ensure_tables(conn)
     group_since = (now - timedelta(hours=int(cfg["settings"].get("group_hours", 72)))).isoformat()
     seen = {r[0] for r in conn.execute("SELECT url FROM event_report_articles")}
-    recent = [tuple(r) for r in conn.execute(
-        """SELECT a.event_id, a.title, e.type FROM event_report_articles a JOIN event_reports e USING (event_id)
-           WHERE e.last_seen >= ?""", (group_since,))]
+    vocab: dict[str, tuple[str, set[str]]] = {}     # event -> (type, character pairs of all its titles)
+    recent: list[tuple[str, str, str]] = []
+    for eid, title, etype in conn.execute(
+            """SELECT a.event_id, a.title, e.type FROM event_report_articles a JOIN event_reports e USING (event_id)
+               WHERE e.last_seen >= ?""", (group_since,)):
+        recent.append((eid, title, etype))
+        vocab.setdefault(eid, (etype, set()))[1].update(_pairs(title))
+
+    def same_event(c: Candidate) -> str | None:
+        for eid, title, etype in recent:
+            if similar(c.title, title, **(SAME_TYPE if etype in c.types else OTHER_TYPE)):
+                return eid
+        pairs = _pairs(c.title)
+        for eid, (etype, words) in vocab.items():
+            shared = len(pairs & words)
+            if etype in c.types and pairs and shared >= EVENT_VOCAB["min_shared"] \
+                    and shared / len(pairs) >= EVENT_VOCAB["threshold"]:
+                return eid
+        return None
+
     joined = opened = 0
     for c in sorted(candidates, key=lambda c: (c.when, c.url)):
         if c.url in seen:
             continue
-        event = next((eid for eid, title, etype in recent
-                      if similar(c.title, title, **(SAME_TYPE if etype in c.types else OTHER_TYPE))), None)
+        event = same_event(c)
         stamp = now.isoformat()
         if event is None:
             event = _event_id(c)
@@ -298,6 +344,7 @@ def assign(conn: sqlite3.Connection, candidates: list[Candidate], cfg: dict, now
                      "VALUES (?, ?, ?, ?, ?, ?)", (c.url, event, c.title, c.type, c.score, stamp))
         etype = conn.execute("SELECT type FROM event_reports WHERE event_id = ?", (event,)).fetchone()[0]
         recent.append((event, c.title, etype))
+        vocab.setdefault(event, (etype, set()))[1].update(_pairs(c.title))
         seen.add(c.url)
     conn.commit()
     return {"opened": opened, "joined": joined}
@@ -464,8 +511,10 @@ def gather(db, event_id: str, cfg: dict, now: datetime, *, fetch: bool | None = 
     rules = _rules()
     by_id = {r.get("id"): r for r in rules.get("rules") or []}
     terms: list[str] = []
+    topics = ((cfg.get("types") or {}).get(etype) or {}).get("topics")
     for a in members:
-        for t in _match_terms(by_id.get(etype, {}), f"{a.title} {a.summary or ''}"):
+        found = _match_terms(by_id.get(etype, {}), f"{a.title} {a.summary or ''}") or _found(a.title, topics)[:2]
+        for t in found:
             if t not in terms:
                 terms.append(t)
     background = related(db, terms[:4], before=_aware(first_seen) or now, days=int(s.get("related_days", 180)),

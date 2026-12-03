@@ -265,3 +265,45 @@ def test_single_outlet_never_joined_becomes_not_sudden(db):
     cfg = er.load_config()
     out = er.run(db, now=later + timedelta(hours=7), client=Writer(), cfg=cfg)
     assert out["not_sudden"] == 1 and out["written"] == []
+
+
+# ── the sudden-event rule, on a real case: Hong Tai 58 cuts the Taiwan–Penghu No. 3 cable (Feb 2025) ──
+
+CABLE = [("台澎3號海纜凌晨通報全斷 滯留現場多哥籍權宜輪遭押返安平港", "公視新聞網", 0),
+         ("中資貨輪疑拖斷台澎3號海纜 台押回偵辦", "大紀元", 3),
+         ("中資貨輪涉拖斷台澎3號海纜遭押返 船名一變再變", "中央廣播電臺", 5),
+         ("涉扯斷台澎3號海底電纜 中權宜輪宏泰號船長遭聲押", "公視新聞網", 30),
+         ("拖斷海纜…宏泰輪船長聲押 陸：常見事故", "聯合新聞網", 44),
+         ("中國船長涉毀海纜遭聲押 卓榮泰：必要司法管制權", "中央社", 50),
+         ("快訊／拖斷台澎電纜！中資貨輪船長遭羈押禁見", "ETtoday", 54)]
+
+
+def test_real_cable_cut_is_found_grouped_and_sudden(tmp_path):
+    d = Database(tmp_path / "c.db")
+    d.connect()
+    t0 = datetime(2025, 2, 25, 1, 0, tzinfo=timezone.utc)
+    d.save_articles([art(f"https://c/{i}", t, t0 + timedelta(hours=h), source=src) for i, (t, src, h) in enumerate(CABLE)]
+                    + [art("https://c/x", "大陸漁船越界 海巡驅離", t0 + timedelta(hours=10), source="聯合新聞網")])
+    cfg = er.load_config()
+    for i, (title, _, _) in enumerate(CABLE):    # the importance rules miss most of these (海纜/拖斷 vs 海底光纜/割斷)
+        c = er.classify(d.get_articles_by_urls([f"https://c/{i}"])[f"https://c/{i}"], cfg, er._rules())
+        assert c is not None and c.type == "maritime_security", title
+    for h in (2, 12, 40, 60):
+        now = t0 + timedelta(hours=h)
+        er.assign(d.conn, er.recent_candidates(d, cfg, now), cfg, now)
+    events = dict(d.conn.execute("SELECT event_id, COUNT(*) FROM event_report_articles GROUP BY event_id"))
+    cable = _event_of(d, "https://c/0")
+    assert events[cable] == len(CABLE)                       # follow-ups (聲押, 卓榮泰, 國台辦) join the event
+    verdict = er.assess(d, cable, cfg, t0 + timedelta(hours=7))
+    assert verdict["ok"] and "3 家媒體" in verdict["reasons"][1]
+    routine = _event_of(d, "https://c/x")                    # a routine expulsion is not sudden
+    assert routine != cable and not er.assess(d, routine, cfg, t0 + timedelta(hours=17))["ok"]
+    d.close()
+
+
+def test_sudden_rule_needs_topic_and_marker_without_scheduled_wording():
+    cfg = er.load_config()
+    assert er.sudden_types("中資貨輪疑拖斷台澎3號海纜 台押回偵辦", cfg) == ["maritime_security"]
+    assert er.sudden_types("海纜七法三讀 故意破壞海底電纜可處7年刑", cfg) == []           # no sudden marker
+    assert er.sudden_types("海巡署年度記者會 盤點今年扣押大陸漁船", cfg) == []            # scheduled wording
+    assert er.sudden_types("國台辦宣布制裁台獨頑固分子", cfg) == ["cross_strait_policy"]

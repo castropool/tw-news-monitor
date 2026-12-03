@@ -126,6 +126,8 @@ Python code from the old project.
 - 用户随后决定（同日）：出具报告的事件须具**突发性**，标准与重点新闻不同（按计划推进的进度报道，如 M109A7 交运时程，不写）。
   门槛在 `config/event_reports.yaml` 的 `suddenness` 与各类型 `sudden_markers`：突发标记（且该篇标题无预排/分析字样）＋
   首报后 `burst_hours` 内 `min_sources` 家媒体或官方来源；超时仍不满足记 `not_sudden`。
+- 事件报告另有突发规则（各类型 `topics` + `sudden_markers` 同在标题），与重要度规则并行发现事件；只用于事件报告，
+  不改 `config/importance_rules.yaml`（新闻简报重点新闻不受影响）。回归测试用 2025 年 2 月宏泰轮拖断台澎海缆的真实标题。
 - `app/event_reports.py`：用现有 `importance.score_article` 重新评分近期报导（不改重要度规则）→ 按标题字对相似度归并
   事件（同类型宽、跨类型严）→ 突发门槛 → 首篇出现 `settle_minutes` 后写作（强模型，经 `make_client`）→ ⚠ 检查 → 本地草稿 →
   分析员核准 → 发送种类 `event`。表 `event_reports`、`event_report_articles` 懒创建（不进 `Database.connect()`）。
