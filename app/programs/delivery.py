@@ -13,10 +13,20 @@ and does nothing until set:
   Taipei) generate the draft for the week ending Saturday, for each program
   in ``WEEKLY_PROGRAMS`` (default P4), if it does not exist yet.
 - ``PROGRAM_DELIVERY_ENABLED=true``: send to the regular notifier (the
-  existing Feishu group when ``NOTIFIER=feishu``):
-    * approved weekly assessments not yet sent;
-    * the daily digest for yesterday, from ``DAILY_DIGEST_HOUR`` (default 8);
-    * new alerts (classes in ``DAILY_ALERT_CLASSES``) for today and yesterday.
+  existing Feishu group when ``NOTIFIER=feishu``) the kinds listed in
+  ``PROGRAM_DELIVERY_KINDS`` (default ``weekly``; user decision 2026-12-03:
+  only the approved weekly report goes to the group for now):
+    * ``weekly``: approved weekly assessments not yet sent;
+    * ``daily``: the daily digest for yesterday, from ``DAILY_DIGEST_HOUR``
+      (default 8);
+    * ``alert``: new alerts (classes in ``DAILY_ALERT_CLASSES``) for today
+      and yesterday.
+  The daily digest is written locally (``data/assessments/daily/``) from the
+  digest hour either way, so the analyst can judge it before it is sent.
+
+``python -m app.programs.delivery preview`` shows what the next run would
+send without sending; ``skip --key ...`` marks a message as never to be sent
+(e.g. an old approved pilot report that should not be backfilled).
 
 Every message is sent at most once (table ``program_deliveries``).
 
@@ -30,19 +40,23 @@ delivery.
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 import logging
 import os
 import re
 import sqlite3
+import sys
 from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
 
 from .. import programs as prog
 from ..time_utils import TAIPEI
 
 logger = logging.getLogger(__name__)
 HEADER = "【台海戰略研判】"
+KINDS = ("weekly", "daily", "alert")
 
 
 def _flag(name: str) -> bool:
@@ -54,6 +68,16 @@ def _int(name: str, default: int) -> int:
         return int(os.getenv(name, str(default)))
     except ValueError:
         return default
+
+
+def delivery_kinds() -> set[str]:
+    """Message kinds to send; ``weekly`` only unless PROGRAM_DELIVERY_KINDS says otherwise."""
+    raw = os.getenv("PROGRAM_DELIVERY_KINDS", "").strip().lower()
+    if not raw:
+        return {"weekly"}
+    if raw in ("all", "*"):
+        return set(KINDS)
+    return {k.strip() for k in raw.split(",") if k.strip() in KINDS}
 
 
 def program_notifier_type() -> str | None:
@@ -187,9 +211,51 @@ def daily_message(day: date, markdown: str) -> str:
             + markdown.split("\n", 2)[-1].lstrip())
 
 
-def run(db, *, now: datetime | None = None, notifier=None) -> dict:
+def pending(conn: sqlite3.Connection, now: datetime, kinds: set[str] | None = None) -> list[tuple[str, str, str]]:
+    """(key, kind, message) for everything the next run would send, oldest first."""
     from . import daily
 
+    kinds = delivery_kinds() if kinds is None else kinds
+    out: list[tuple[str, str, str]] = []
+    if "weekly" in kinds:
+        for pid, week_end, text in approved_assessments():
+            key = f"weekly:{pid}:{week_end}"
+            if not already_sent(conn, key):
+                out.append((key, "weekly", weekly_message(pid, week_end, text)))
+    local = now.astimezone(TAIPEI)
+    if "alert" in kinds:
+        for day in (local.date() - timedelta(days=1), local.date()):
+            for item in daily.collect(conn, day):
+                if item["alert"]:
+                    key = alert_key(day, item)
+                    if not already_sent(conn, key):
+                        out.append((key, "alert", alert_message(day, item)))
+    if "daily" in kinds and local.hour >= _int("DAILY_DIGEST_HOUR", 8):
+        day = local.date() - timedelta(days=1)
+        key = f"daily:{day}"
+        if not already_sent(conn, key):
+            items = daily.collect(conn, day)
+            out.append((key, "daily", daily_message(day, daily.render(day, items, now))))
+    return out
+
+
+def write_daily_locally(conn: sqlite3.Connection, now: datetime) -> None:
+    """Yesterday's digest as a local file (not sent), once, from the digest hour."""
+    from . import daily
+
+    local = now.astimezone(TAIPEI)
+    if local.hour < _int("DAILY_DIGEST_HOUR", 8):
+        return
+    day = local.date() - timedelta(days=1)
+    root = os.getenv("ASSESSMENT_ROOT", "").strip()
+    folder = (Path(root) if root else Path(__file__).resolve().parents[2] / "data" / "assessments") / "daily"
+    if (folder / f"{day}.md").exists():
+        return
+    items = daily.collect(conn, day)
+    daily.write(day, daily.render(day, items, now), items)
+
+
+def run(db, *, now: datetime | None = None, notifier=None) -> dict:
     now = now or datetime.now(timezone.utc)
     conn = db.conn
     result: dict = {}
@@ -197,6 +263,7 @@ def run(db, *, now: datetime | None = None, notifier=None) -> dict:
         result["drafted"] = auto_draft(conn, now)
     if not _flag("PROGRAM_DELIVERY_ENABLED"):
         return result
+    write_daily_locally(conn, now)
     if notifier is None:
         from ..notifier import create_notifier
 
@@ -207,26 +274,9 @@ def run(db, *, now: datetime | None = None, notifier=None) -> dict:
             result["status"] = "notifier_not_configured"
             return result
     sent: list[str] = []
-    for pid, week_end, text in approved_assessments():
-        key = f"weekly:{pid}:{week_end}"
-        if send_once(conn, key, "weekly", weekly_message(pid, week_end, text), notifier, now=now) == "sent":
+    for key, kind, message in pending(conn, now):
+        if send_once(conn, key, kind, message, notifier, now=now) == "sent":
             sent.append(key)
-    local = now.astimezone(TAIPEI)
-    for day in (local.date() - timedelta(days=1), local.date()):
-        for item in daily.collect(conn, day):
-            if item["alert"]:
-                key = alert_key(day, item)
-                if send_once(conn, key, "alert", alert_message(day, item), notifier, now=now) == "sent":
-                    sent.append(key)
-    if local.hour >= _int("DAILY_DIGEST_HOUR", 8):
-        day = local.date() - timedelta(days=1)
-        key = f"daily:{day}"
-        if not already_sent(conn, key):
-            items = daily.collect(conn, day)
-            markdown = daily.render(day, items, now)
-            daily.write(day, markdown, items)
-            if send_once(conn, key, "daily", daily_message(day, markdown), notifier, now=now) == "sent":
-                sent.append(key)
     result["sent"] = sent
     return result
 
@@ -239,3 +289,51 @@ def run_safe(db, **kw) -> dict:
     except Exception as exc:  # noqa: BLE001 - must never block news delivery
         logger.warning("Program scheduling/delivery failed safely: %s", exc)
         return {"status": "error", "error": str(exc)}
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="python -m app.programs.delivery")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    pv = sub.add_parser("preview", help="show what the next run would send; sends nothing")
+    pv.add_argument("--full", action="store_true", help="print whole messages, not the first lines")
+    sk = sub.add_parser("skip", help="mark a message key as never to be sent")
+    sk.add_argument("--key", required=True, action="append")
+    for p in (pv, sk):
+        p.add_argument("--db")
+    args = parser.parse_args(argv)
+    try:
+        sys.stdout.reconfigure(encoding="utf-8")  # type: ignore[attr-defined]
+    except (AttributeError, ValueError):
+        pass
+    from ..database import Database
+    from ..settings import get_settings
+
+    with Database(args.db or get_settings().news_db_path) as db:
+        conn = db.conn
+        if args.cmd == "skip":
+            now = datetime.now(timezone.utc).isoformat()
+            ensure_table(conn)
+            for key in args.key:
+                conn.execute("INSERT OR IGNORE INTO program_deliveries(key, kind, sent_at) VALUES (?, 'skipped', ?)",
+                             (key, now))
+                print(f"skipped: {key}")
+            conn.commit()
+            return 0
+        enabled = _flag("PROGRAM_DELIVERY_ENABLED")
+        print(f"PROGRAM_DELIVERY_ENABLED={'on' if enabled else 'off'}  kinds={','.join(sorted(delivery_kinds()))}"
+              f"  channel={program_notifier_type() or os.getenv('NOTIFIER', '') or 'console'}"
+              f"  paused={'yes' if sending_paused() else 'no'}")
+        items = pending(conn, datetime.now(timezone.utc))
+        if not items:
+            print("Nothing to send.")
+        for key, kind, message in items:
+            print(f"\n=== {key}  ({kind}, {len(message)} chars) ===")
+            lines = message.splitlines()
+            print("\n".join(lines if args.full else lines[:12]))
+            if not args.full and len(lines) > 12:
+                print(f"…（另 {len(lines) - 12} 行）")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

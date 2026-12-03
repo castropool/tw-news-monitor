@@ -20,6 +20,7 @@ def at_taipei(d: date, hour: int) -> datetime:
 @pytest.fixture
 def delivering(monkeypatch):
     monkeypatch.setenv("PROGRAM_DELIVERY_ENABLED", "true")
+    monkeypatch.setenv("PROGRAM_DELIVERY_KINDS", "weekly,daily,alert")
     monkeypatch.delenv("DISABLE_FEISHU_SEND", raising=False)
 
 
@@ -147,3 +148,46 @@ def test_sunday_draft_is_the_combined_report_by_default(db, delivering, monkeypa
     sent = next(m for m in rec.messages if "六課題綜合研判週報（已經分析員核准）" in m)
     assert "> 狀態：" not in sent and "## 總論" in sent      # the analyst's status line is not sent
     assert "・工作底稿" not in sent and "### 一、研判要點" not in sent   # nor the worksheet
+
+
+def test_default_sends_only_approved_weekly_reports(db, monkeypatch, tmp_path):
+    """2026-12-03: only the approved weekly report goes to the group; the
+    daily digest is still written locally for the analyst."""
+    monkeypatch.setenv("PROGRAM_DELIVERY_ENABLED", "true")
+    monkeypatch.delenv("PROGRAM_DELIVERY_KINDS", raising=False)
+    monkeypatch.delenv("DISABLE_FEISHU_SEND", raising=False)
+    monkeypatch.setenv("ASSESSMENT_ROOT", str(tmp_path))
+    assert dl.delivery_kinds() == {"weekly"}
+    rec = RecordingNotifier()
+    out = dl.run(db, now=at_taipei(DAY + timedelta(days=1), 10), notifier=rec)
+    assert out["sent"] == [] and rec.messages == []  # alerts and digest exist but are not sent
+    assert (tmp_path / "daily" / f"{DAY}.md").exists()
+    week_end = date(2026, 11, 14)
+    folder = pw.assessment_dir("ALL") / str(week_end)
+    folder.mkdir(parents=True)
+    (folder / "meta.json").write_text(f'{{"status": "approved", "week_end": "{week_end}"}}', encoding="utf-8")
+    (folder / "approved.md").write_text("# 週報\n\n> 狀態：已核准\n\n正文", encoding="utf-8")
+    out = dl.run(db, now=at_taipei(DAY + timedelta(days=1), 11), notifier=rec)
+    assert out["sent"] == [f"weekly:ALL:{week_end}"] and len(rec.messages) == 1
+    assert "正文" in rec.messages[0] and "狀態" not in rec.messages[0]
+
+
+def test_kinds_switch(monkeypatch):
+    monkeypatch.setenv("PROGRAM_DELIVERY_KINDS", "all")
+    assert dl.delivery_kinds() == {"weekly", "daily", "alert"}
+    monkeypatch.setenv("PROGRAM_DELIVERY_KINDS", "weekly, alert, bogus")
+    assert dl.delivery_kinds() == {"weekly", "alert"}
+
+
+def test_preview_sends_nothing_and_skip_prevents_backfill(db, monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("ASSESSMENT_ROOT", str(tmp_path))
+    week_end = date(2026, 11, 7)
+    folder = pw.assessment_dir("P4") / str(week_end)
+    folder.mkdir(parents=True)
+    (folder / "meta.json").write_text(f'{{"status": "approved", "week_end": "{week_end}"}}', encoding="utf-8")
+    (folder / "approved.md").write_text("舊試點週報", encoding="utf-8")
+    key = f"weekly:P4:{week_end}"
+    assert [k for k, _, _ in dl.pending(db.conn, at_taipei(DAY, 10))] == [key]
+    dl.ensure_table(db.conn)
+    db.conn.execute("INSERT INTO program_deliveries VALUES (?, 'skipped', 'x')", (key,))
+    assert dl.pending(db.conn, at_taipei(DAY, 10)) == []
