@@ -21,15 +21,14 @@ the news run):
    stricter bar than "key news" — a scheduled delivery update such as the
    M109A7 timetable does not qualify; and neither headline words like 驚傳 nor
    the number of outlets decide it, since sudden events are often reported
-   plainly and Taiwan's many outlets also cover small matters).  Once the
-   first report is ``settle_minutes`` old, the fast-tier model reads the
-   event's reports, reports on the same subject in the ``prior_days`` before
+   plainly and Taiwan's many outlets also cover small matters).  As soon as
+   the first report is in (``settle_minutes`` is 0: the analyst wants reports
+   out fast, 2026-12-03), the fast-tier model reads the event's reports, reports on the same subject in the ``prior_days`` before
    (did they announce it?), the type's focus and known dates, and the word
    hints, and answers: sudden (是/否/待定) and key for its type (是/否), with a
    kind and a one-line reason.  否 is final (``not_sudden`` / ``not_key``);
    待定 is asked again when more reports join, until the event expires.
-4. Write: a qualifying event is written once its first report is ``settle_minutes``
-   old, so other outlets' reports join it first; at most ``daily_max`` a day
+4. Write: a qualifying event is written in the same pass; at most ``daily_max`` a day
    (Taipei), most important first.  Events left unwritten for
    ``expire_hours`` are dropped.  The strong-tier model writes from the
    event's reports (with stored or fetched text), earlier related reports
@@ -907,7 +906,7 @@ def run(db, *, now: datetime | None = None, client=None, judge=None, cfg: dict |
     expired = conn.execute("UPDATE event_reports SET status = 'expired' WHERE status = 'pending' AND first_seen < ?",
                            (expire,)).rowcount
     conn.commit()
-    settle = (now - timedelta(minutes=int(s.get("settle_minutes", 60)))).isoformat()
+    settle = (now - timedelta(minutes=int(s.get("settle_minutes", 0)))).isoformat()
     due = conn.execute(
         "SELECT event_id FROM event_reports WHERE status = 'pending' AND first_seen <= ? AND attempts < 3 "
         "ORDER BY CASE level WHEN 'critical' THEN 0 ELSE 1 END, score DESC, first_seen", (settle,)).fetchall()
@@ -1008,8 +1007,9 @@ def review(db, cfg: dict, now: datetime, *, hours: int, limit: int = 80, judge=N
     """Replay the last ``hours`` as the regular run would have seen them.
 
     Candidates are grouped step by step in time order, and each event is judged
-    with the reports out ``settle_minutes`` after its first one (again at
-    ``expire_hours`` if undecided).  Uses a throwaway in-memory event table:
+    with the reports out ``settle_minutes`` after its first one (again 6 hours
+    and ``expire_hours`` after it while undecided, as new reports would have
+    joined).  Uses a throwaway in-memory event table:
     nothing is written to the news database's event tables.  At most ``limit``
     events, the most recent ones.
     """
@@ -1029,7 +1029,7 @@ def review(db, cfg: dict, now: datetime, *, hours: int, limit: int = 80, judge=N
         if batch:
             assign(mem, batch, cfg, t)
     rules = _rules()
-    settle = timedelta(minutes=int(s.get("settle_minutes", 60)))
+    settle = timedelta(minutes=int(s.get("settle_minutes", 0)))
     late = timedelta(hours=int(s.get("expire_hours", 24)))
     out = []
     for event_id, etype, title, first_seen in mem.execute(
@@ -1037,7 +1037,7 @@ def review(db, cfg: dict, now: datetime, *, hours: int, limit: int = 80, judge=N
             (limit,)).fetchall():
         start = _aware(first_seen)
         j: dict = {}
-        for at in (start + settle, start + late):
+        for at in (start + settle, start + timedelta(hours=6), start + late):
             j = judge_event(db, event_id, cfg, at, client=judge, conn=mem, until=at, rules=rules)
             if j.get("error") or outcome(j) != "wait":
                 break

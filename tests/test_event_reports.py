@@ -104,13 +104,13 @@ def test_same_event_reports_are_grouped(db):
     assert er.assign(db.conn, er.recent_candidates(db, cfg, now), cfg, now) == {"opened": 0, "joined": 0}
 
 
-def test_waits_for_the_event_to_settle_then_writes_within_daily_cap(db, monkeypatch):
+def test_written_as_soon_as_reports_are_in_within_daily_cap(db, monkeypatch):
+    """User 2026-12-03: no waiting after the first report, for timeliness."""
     monkeypatch.setenv("EVENT_REPORTS_DAILY_MAX", "1")
     cfg = er.load_config()
+    assert cfg["settings"]["settle_minutes"] == 0
     w = Writer()
     out = er.run(db, now=T0 + timedelta(minutes=30), client=w, cfg=cfg)
-    assert out["written"] == [] and w.calls == []          # first report is only 30 minutes old
-    out = er.run(db, now=T0 + timedelta(minutes=70), client=w, cfg=cfg)
     assert len(out["written"]) == 1 and out["due"] == 2    # cap of one a day; the critical arms sale first
     sent = w.calls[0]
     assert sent["event_type"]["code"] == "11" and sent["event_type"]["points"]
@@ -282,7 +282,7 @@ def test_one_outlet_is_enough_when_judged_sudden(db):
     later = T0 + timedelta(days=3)
     db.save_articles([art("https://x/7", "大陸男子駕橡皮艇抵岸淡水河口 海巡署調查", later, source="自由時報")])
     j = Judge(kind="事故與衝突", reason="陸籍人士駕艇抵岸，事前無任何預告")
-    out = er.run(db, now=later + timedelta(minutes=70), client=Writer(type="border_penetration"), judge=j,
+    out = er.run(db, now=later + timedelta(minutes=1), client=Writer(type="border_penetration"), judge=j,
                  cfg=er.load_config())
     assert len(out["written"]) == 1 and j.calls[0]["signals"]["outlets_in_first_hours"]["count"] == 1
 
@@ -356,7 +356,7 @@ def test_review_replays_a_period_without_touching_the_event_tables(db, judge):
     results = er.review(db, er.load_config(), T0 + timedelta(hours=3), hours=48)
     assert [(r["title"], r["articles"], r["verdict"]) for r in results] == [
         ("美國國務院宣布對台軍售 涉及防空飛彈", 2, "write"), ("金門海域陸漁船與海巡艦碰撞 雙方展開調查", 1, "write")]
-    assert sorted(len(c["reports"]) for c in judge.calls) == [1, 2]          # as they stood an hour after the first
+    assert sorted(len(c["reports"]) for c in judge.calls) == [1, 1]          # as they stood when the first came out
     assert db.conn.execute("SELECT name FROM sqlite_master WHERE name = 'event_reports'").fetchone() is None
 
 

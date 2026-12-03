@@ -1,7 +1,7 @@
 # 重點事件報告（app/event_reports.py）
 #
 # 常規任務用 config/importance_rules.yaml 的規則給近期報導評分；命中下列事件類型、
-# 且達到 min_level 的報導歸併成事件，等 settle_minutes 讓後續報導進來，再由強模型寫一份
+# 且達到 min_level 的報導歸併成事件，首篇報導一進來就判斷是否突發而且重要，通過即由強模型寫一份
 # 約 1200 字的事件報告（來龍去脈、直接影響、研判依據、後續節點）。報告只寫本地檔案，
 # 分析員核准後才可能發送（PROGRAM_DELIVERY_KINDS 含 event）。
 #
@@ -12,7 +12,7 @@
 settings:
   min_level: important        # important（65 分以上）或 critical（85 分以上）
   window_hours: 48            # 每次掃描最近多少小時抓到的報導
-  settle_minutes: 60          # 首篇報導出現後等多久再寫，讓其他媒體的報導併入
+  settle_minutes: 0           # 首篇報導出現後等多久再判斷；2026-12-03 用戶要求時效，不等（0）
   group_hours: 72             # 多少小時內標題相近的報導視為同一事件
   expire_hours: 24            # 超過此時間仍未寫成（例如每日上限已滿）的事件不再補寫
   max_members: 6              # 每份報告最多使用幾篇本次報導
@@ -29,7 +29,7 @@ settings:
 # 例如 M109A7 交運時程這類按計畫推進的進度報導不寫報告。同日用戶又指出：突發事件的標題
 # 不一定有「驚傳」之類字眼，台灣媒體眾多、小事也常被多家報導，所以字眼與媒體家數都不能當門檻）。
 #
-# 做法：首篇報導出現 settle_minutes 後，由快速模型（prompts/event_suddenness.md）讀
+# 做法：首篇報導一進來（settle_minutes 為 0），由快速模型（prompts/event_suddenness.md）讀
 # 本事件的報導、首報前 prior_days 天內同主題的報導（看事前有沒有預告）、該類型的重點範圍與已知日程，
 # 判斷兩件事：是否突發（是／否／待定）、是否屬該類型的重點（是／否），並寫明類別與理由。
 # 兩項都「是」才寫報告；「否」即定案（not_sudden／not_key）；「待定」等新報導併入後再判，直到事件過期。
