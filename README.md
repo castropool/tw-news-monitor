@@ -242,7 +242,7 @@ python -m app.programs.combined status
 - 首篇出现 60 分钟后由强模型写约 1200 字的报告（事件经过、来龙去脉、各方反应与直接影响、研判依据、后续节点与待核事项、时间记录、注释），每天最多 5 份；报告抬头注明突发判定依据（不随发送）。
 - 材料：事件的本次报导（含正文）、全文检索到的 180 天内背景报导、此前相关的事件报告；类型的采写要点与已知日程节点在 `config/event_reports.yaml`。
 - 自动检查（无引用、引用不存在、数字未见于所引材料或类型要点、内部术语）以 ⚠ 阻止核准；报告只写 `data/event_reports/`，核准后才可能发送（`PROGRAM_DELIVERY_KINDS` 含 `event`）。
-- 命令：`python -m app.event_reports scan|run|generate --url URL [--force]|list|approve --id ID --reviewer 名字|reject ...`（`scan` 逐篇显示突发与预排标记；`--force` 由分析员指定、跳过突发门槛）；开启：`sudo scripts/enable_features.sh events`。
+- 命令：`python -m app.event_reports scan [--hours N]|run|generate --url URL [--force]|list|approve --id ID --reviewer 名字|reject ...`（`scan` 逐篇显示突发与预排标记，`--hours` 可回看比默认 48 小时更长的时段；`--force` 由分析员指定、跳过突发门槛）；开启：`sudo scripts/enable_features.sh events`。
 
 ### 时效与重要度
 

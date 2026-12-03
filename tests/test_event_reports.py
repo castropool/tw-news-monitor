@@ -307,3 +307,17 @@ def test_sudden_rule_needs_topic_and_marker_without_scheduled_wording():
     assert er.sudden_types("海纜七法三讀 故意破壞海底電纜可處7年刑", cfg) == []           # no sudden marker
     assert er.sudden_types("海巡署年度記者會 盤點今年扣押大陸漁船", cfg) == []            # scheduled wording
     assert er.sudden_types("國台辦宣布制裁台獨頑固分子", cfg) == ["cross_strait_policy"]
+
+
+def test_scan_can_look_back_further_than_the_window(tmp_path, capsys):
+    path = tmp_path / "s.db"
+    d = Database(path)
+    d.connect()
+    ten_days_ago = datetime.now(timezone.utc) - timedelta(days=10)
+    d.save_articles([art("https://s/1", "中資貨輪疑拖斷台澎3號海纜 台押回偵辦", ten_days_ago, source="大紀元")])
+    d.close()
+    assert er.main(["scan", "--db", str(path)]) == 0
+    assert "拖斷" not in capsys.readouterr().out                     # outside the 48h window
+    assert er.main(["scan", "--hours", "720", "--db", str(path)]) == 0
+    out = capsys.readouterr().out
+    assert "突發：" in out and "1 article(s) in the last 720h" in out

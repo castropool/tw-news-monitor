@@ -874,7 +874,8 @@ def approved_reports(conn: sqlite3.Connection) -> list[tuple[str, str]]:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m app.event_reports")
     sub = parser.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("scan", help="list the recent articles that would trigger a report; writes nothing")
+    sc = sub.add_parser("scan", help="list the recent articles that would trigger a report; writes nothing")
+    sc.add_argument("--hours", type=int, help="look back this many hours instead of the configured window")
     sub.add_parser("run", help="one detection and writing pass (as in the regular run)")
     g = sub.add_parser("generate", help="write a report now for the event of one article")
     g.add_argument("--url", required=True)
@@ -901,6 +902,8 @@ def main(argv: list[str] | None = None) -> int:
         conn = db.conn
         ensure_tables(conn)
         if args.cmd == "scan":
+            if args.hours:
+                cfg = {**cfg, "settings": {**cfg["settings"], "window_hours": args.hours}}
             found = recent_candidates(db, cfg, now)
             articles = db.get_articles_by_urls([c.url for c in found])
             for c in sorted(found, key=lambda c: c.when):
@@ -911,7 +914,8 @@ def main(argv: list[str] | None = None) -> int:
                     mark += "；預排/分析：" + "、".join(sig["scheduled"][:3])
                 print(f"{c.when.astimezone(TAIPEI):%m-%d %H:%M}  {t['code']} {t['name']}  {c.level}/{c.score}  "
                       f"{c.source_name}《{c.title}》  [{mark}]")
-            print(f"{len(found)} article(s) at {cfg['settings'].get('min_level')} or above in configured types.")
+            print(f"{len(found)} article(s) in the last {cfg['settings'].get('window_hours')}h: "
+                  f"{cfg['settings'].get('min_level')} or above, or a sudden title, in configured types.")
         elif args.cmd == "run":
             print(json.dumps(run(db, now=now, cfg=cfg), ensure_ascii=False, indent=2))
         elif args.cmd == "generate":
