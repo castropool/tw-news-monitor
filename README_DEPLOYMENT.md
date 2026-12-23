@@ -62,7 +62,7 @@ sudo PYTHON=<服务所用的 python> bash /tmp/server_update.sh <分支> [预期
 
 ## 突发事件快速提醒（`app/fast_alerts/`，默认关闭）
 
-独立常驻服务，每分钟查看较快的媒体与机关发布页；判定为突发且重点后立即提醒，专报照旧随后写。
+独立常驻服务，每分钟查看较快的媒体来源；判定为突发且重点后立即提醒，专报照旧随后写。
 它只读 `news.db`，自己的记录在 `data/fast_alerts.db`，与专报服务共用，同一事件只提醒一次。
 
 另外，专报服务（`deploy/tw-news-event-feishu/event_feishu.py`）已改为**判定通过即发群提醒**，不再等专报写完，
@@ -87,16 +87,8 @@ sudo PYTHON=<服务所用的 python> bash /tmp/server_update.sh <分支> [预期
 5. 试运行 1–2 天，用 `python -m app.fast_alerts.cli stats --days 2` 查看时效与误报。
    满意后把 `FAST_ALERTS_MODE` 改为 `live` 并 `sudo systemctl restart tw-news-fast-alerts`。
 
-发错时更正：在分析员会话输入 `更正 <编号> <内容>`（需开启成员回报），或执行
+发错时更正（编号见分析员会话中的提醒）：
 `python -m app.fast_alerts.cli correct --id <编号> --text "<内容>"`。
-
-可选功能：
-
-| 功能 | 开启方式 | 事前准备 |
-| --- | --- | --- |
-| 离岛断网 | `FAST_ALERTS_PROBES=true` | 确认 `config/fast_alerts.yaml` 的网站主机确实设在当地，否则海缆中断时仍连得上，不会报警 |
-| 成员回报 | `FAST_ALERTS_INBOX=true` | 飞书开发者后台：事件与回调改用长连接，订阅 `im.message.receive_v1` 与 `card.action.trigger`，开通 `im:message.group_at_msg:readonly`；机器人须在两个会话中 |
-| 船只滞留 | `AISSTREAM_API_KEY=...` | 在 aisstream.io 免费申请；先执行 `python -m app.fast_alerts.cli ais-check` 确认台海有覆盖；请分析员修正海缆区范围 |
 
 ## 一键验证与开启功能（控制台只能输入短命令时）
 

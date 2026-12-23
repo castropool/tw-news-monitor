@@ -35,7 +35,6 @@ def load_sources(cfg: dict, sources_path: Path | None = None) -> list[dict]:
             raise ValueError(f"fast_alerts.yaml names an unknown source: {sid}")
         out.append({**by_id[sid], "max_pages": 1, "lane": "media"})
     out += [{**s, "lane": "media"} for s in cfg.get("extra_media_sources") or []]
-    out += [{**s, "lane": "official"} for s in cfg.get("official_sources") or []]
     out = [s for s in out if s.get("enabled") is not False]
     ids = [s["id"] for s in out]
     if len(ids) != len(set(ids)):

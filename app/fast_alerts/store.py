@@ -31,14 +31,6 @@ CREATE TABLE IF NOT EXISTS alerts (
     published_at TEXT, detected_at TEXT, created_at TEXT NOT NULL, sent_at TEXT, corrected_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_alerts_created ON alerts(audience, created_at);
-CREATE TABLE IF NOT EXISTS signals (
-    key TEXT PRIMARY KEY, kind TEXT NOT NULL, area TEXT NOT NULL, detail TEXT NOT NULL,
-    started_at TEXT NOT NULL, last_at TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS reports (
-    id INTEGER PRIMARY KEY AUTOINCREMENT, message_id TEXT UNIQUE NOT NULL, sender TEXT NOT NULL,
-    text TEXT NOT NULL, received_at TEXT NOT NULL, status TEXT NOT NULL, decided_by TEXT, alert_id INTEGER
-);
 """
 
 _DIGITS = str.maketrans("一二三四五六七八九", "123456789")
@@ -119,11 +111,10 @@ def related_items(conn, item, now: datetime, hours: float = 12) -> list[sqlite3.
 
 
 def prune(conn, now: datetime, days: int = 30) -> None:
-    """Old items and signals go; alerts and member reports stay as the record."""
+    """Old items go; alerts stay as the record."""
     old = utc(now - timedelta(days=days))
     # A page can list an item for longer than this; only drop those no longer needed for dedup.
     conn.execute("DELETE FROM items WHERE first_seen < ? AND (published_at IS NOT NULL AND published_at < ?)", (old, old))
-    conn.execute("DELETE FROM signals WHERE last_at < ?", (old,))
     conn.commit()
 
 
@@ -193,21 +184,3 @@ def flush_alerts(conn, senders: dict, now: datetime, *, expire_hours: float = 3)
             conn.commit()
         out[result] += 1
     return out
-
-
-# ── signals ──────────────────────────────────────────────────────────
-
-
-def touch_signal(conn, key: str, kind: str, area: str, detail: str, now: datetime) -> bool:
-    """Record a signal; True when it is new."""
-    new = conn.execute("INSERT OR IGNORE INTO signals(key, kind, area, detail, started_at, last_at) "
-                       "VALUES (?, ?, ?, ?, ?, ?)", (key, kind, area, detail, utc(now), utc(now))).rowcount == 1
-    if not new:
-        conn.execute("UPDATE signals SET last_at = ?, detail = ? WHERE key = ?", (utc(now), detail, key))
-    conn.commit()
-    return new
-
-
-def recent_signals(conn, area: str, now: datetime, hours: float) -> list[sqlite3.Row]:
-    return conn.execute("SELECT * FROM signals WHERE area = ? AND last_at >= ? ORDER BY started_at",
-                        (area, utc(now - timedelta(hours=hours)))).fetchall()

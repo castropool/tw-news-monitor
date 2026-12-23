@@ -32,7 +32,7 @@ def fetch(cls, source: dict) -> list:
         outcome = collector.last_outcome
         if outcome is not None and (outcome.error_code or not outcome.schema_valid):
             raise RuntimeError(f"{outcome.error_code or 'schema'} (http {outcome.http_status})")
-        if not articles and outcome is None:
+        if not articles:
             raise RuntimeError("no items on the page")
         return articles
     finally:
@@ -95,37 +95,32 @@ class Lane:
         first = store.source_ok(self.conn, source["id"], now)
         for a in articles:
             published = er._aware(a.published_at)
-            status, etype = ("baseline", None) if first else self.screen(source, a, published, now)
+            status, etype = ("baseline", None) if first else self.screen(a, published, now)
             store.add_item(self.conn, a, source["lane"], now, status=status, etype=etype,
                            published_at=published if a.published_at_precision == "exact" else None)
         self.conn.commit()
 
-    def screen(self, source: dict, a, published: datetime | None, now: datetime) -> tuple[str, str | None]:
+    def screen(self, a, published: datetime | None, now: datetime) -> tuple[str, str | None]:
         """(status, event type) of a new item."""
         if published is not None:
             if a.published_at_precision == "date_only":
-                # Released today; just after midnight, yesterday's last releases still count, and so
-                # do those dated in a time zone behind Taipei (date_lag_days).
-                oldest = now - timedelta(days=int(source.get("date_lag_days", 0)), hours=1)
-                if published.astimezone(TAIPEI).date() < oldest.astimezone(TAIPEI).date():
+                # Out today; just after midnight, yesterday's last items still count.
+                if published.astimezone(TAIPEI).date() < (now - timedelta(hours=1)).astimezone(TAIPEI).date():
                     return "old", None
             elif now - published > timedelta(minutes=int(self.s.get("max_age_minutes", 180))):
                 return "old", None
         if jd.is_drill(a.title, self.cfg):
             return "drill", None
-        if source.get("require") and not er._found(a.title, source["require"]):
-            return "ignored", None      # a page that covers much else
-        etype = jd.urgent_type(a.title, self.cfg)
-        if etype is None:
-            c = er.classify(a, self.ecfg, self.rules, self.international)
-            etype = c.type if c else None
-        if etype is None and source["lane"] == "official":
-            etype = source["event_type"]
-        if etype and source["lane"] == "media" and not jd.urgent_type(a.title, self.cfg):
-            sudden = self.ecfg.get("suddenness") or {}
-            if er._found(a.title, sudden.get("scheduled_markers")) and not er._found(a.title, sudden.get("outcome_markers")):
-                return "scheduled", None    # comment, timetables: nothing the regular run cannot take its time over
-        return ("candidate", etype) if etype else ("ignored", None)
+        urgent = jd.urgent_type(a.title, self.cfg)
+        if urgent:
+            return "candidate", urgent
+        c = er.classify(a, self.ecfg, self.rules, self.international)
+        if c is None:
+            return "ignored", None
+        sudden = self.ecfg.get("suddenness") or {}
+        if er._found(a.title, sudden.get("scheduled_markers")) and not er._found(a.title, sudden.get("outcome_markers")):
+            return "scheduled", None    # comment, timetables: nothing the regular run cannot take its time over
+        return "candidate", c.type
 
     # ── judging ──────────────────────────────────────────────────────
 
@@ -155,13 +150,13 @@ class Lane:
         """Leave the item to the event-report service, which judges every key article in its own run.
 
         The AI budget is shared with summaries and reports, so the day's calls
-        go first to official releases and headlines with a sudden-event word.
+        go first to headlines with a sudden-event word.
         """
         if jd.urgent_type(item["title"], self.cfg):
             return False
         if sum(r["status"] in ("not_sudden", "not_key") for r in others) >= 2:
             return True
-        first = item["lane"] == "official" or er.sudden_types(item["title"], self.ecfg)
+        first = er.sudden_types(item["title"], self.ecfg)
         return judged >= int(self.s.get("judge_daily_max", 120) if first else self.s.get("judge_plain_max", 80))
 
     def judged_today(self, now: datetime) -> int:
@@ -190,7 +185,7 @@ class Lane:
     def alert(self, item: sqlite3.Row, now: datetime, *, reason: str = "", unverified: str = "") -> int | None:
         published = er._aware(item["published_at"])
         message = sd.event_message(title=item["title"], source_name=item["source_name"], url=item["url"], reason=reason,
-                                   published_at=published, official=item["lane"] == "official", unverified=unverified)
+                                   published_at=published, unverified=unverified)
         return raise_alert(self.conn, message, live=self.live, now=now, origin=item["lane"], title=item["title"],
                            etype=item["type"], url=item["url"], source_name=item["source_name"], published_at=published,
                            detected_at=er._aware(item["first_seen"]), hours=float(self.s.get("same_event_hours", 24)))
@@ -208,7 +203,7 @@ def raise_alert(conn, message: str, *, live: bool, now: datetime, **fields) -> i
     alert_id = store.claim_alert(conn, audience=store.GROUP, now=now, message=sd.for_group(message), **fields)
     if alert_id is not None:
         store.claim_alert(conn, audience=store.ANALYST, now=now, dedupe=False,
-                          message=sd.for_analyst(message, "已发到群里", alert_id), **{k: v for k, v in fields.items() if k != "dedupe"})
+                          message=sd.for_analyst(message, "已发到群里", alert_id), **fields)
     return alert_id
 
 

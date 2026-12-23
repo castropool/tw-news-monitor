@@ -2,8 +2,7 @@
 #
 # 每分钟查看下列来源；新条目由快速模型判定“突发且重点”后立即提醒，不等专报。
 # 事件类型、关注重点沿用 config/event_reports.yaml。
-# 用户决定（2026-12-23）：不含共军军演；官方与媒体来源判定通过后 @所有人，
-# 两种独立信号吻合时发群并注明待核实，单一信号只发给分析员。
+# 用户决定（2026-12-23）：只看媒体来源，不含共军军演；判定通过后 @所有人。
 
 settings:
   poll_seconds: 60
@@ -13,9 +12,8 @@ settings:
   judge_attempts: 3
   # 24 小时内的判定次数。AI 预算与摘要、周报共用；按尖峰价每次约 0.0017 美元，120 次/天约合每月 6 美元。
   # 超额的条目不会漏掉，仍由专报服务按原流程判定，只是较慢；重大标题（urgent）不受限。
-  judge_daily_max: 120          # 官方发布与含突发字眼的标题
+  judge_daily_max: 120          # 含突发字眼的标题
   judge_plain_max: 80           # 其他标题用到这个数就停，余额留给上一行
-  corroborate_hours: 12
 
 # config/sources.yaml 中更新较快的来源
 media_source_ids:
@@ -30,9 +28,6 @@ media_source_ids:
   - newtalk_politics
   - nownews_military
   - storm_politics
-  - mna_military
-  - president_press
-  - ey_ministry_news
 
 # 只供快速提醒使用（不进入新闻简报）：海事事故、司法案件常先出现在社会与两岸版
 extra_media_sources:
@@ -40,66 +35,6 @@ extra_media_sources:
   - {id: fast_cna_social, name: 中央社, category: politics, type: rss, url: "https://feeds.feedburner.com/rsscna/social"}
   - {id: fast_cna_local, name: 中央社, category: politics, type: rss, url: "https://feeds.feedburner.com/rsscna/local"}
   - {id: fast_ltn_all, name: 自由時報, category: politics, type: ltn_rss, url: "https://news.ltn.com.tw/rss/all.xml"}
-
-# 机关发布页：比媒体转载更早。event_type 是标题未命中规则时采用的类型；
-# require 是标题必须含有的词之一（来源涵盖很多无关事务时使用）。
-# 上线前在服务器执行 python -m app.fast_alerts.cli check 核对。
-official_sources:
-  # 数发部的海缆障碍一览表：新出现的一行即为新障碍
-  - id: official_moda_cables
-    name: 數位發展部海纜障礙狀況
-    category: politics
-    type: moda_cable_faults
-    event_type: maritime_security
-    url: "https://moda.gov.tw/major-policies/subseacable/fault/1749"
-  - id: official_moda
-    name: 數位發展部
-    category: politics
-    type: html_list
-    event_type: maritime_security
-    url: "https://moda.gov.tw/press/press-releases/372"
-    link_pattern: '/press/press-releases/\d{4,}'
-    require: [海纜, 電纜, 斷訊, 通訊中斷, 微波, 網路攻擊, 資安事件]
-  # 2026-12-23 核对：此列表更新慢（最新一则为 11-27），海巡消息仍主要靠媒体来源
-  - id: official_cga
-    name: 海巡署
-    category: military
-    type: html_list
-    event_type: maritime_security
-    url: "https://www.cga.gov.tw/GipOpen/wSite/lp?ctNode=650&xq_xCat=07&mp=999"
-    link_pattern: '/GipOpen/wSite/ct\?(?=.*xItem=\d+)(?=.*ctNode=650\b)'
-  - id: official_mofa
-    name: 外交部
-    category: politics
-    type: html_list
-    event_type: president_international_statement
-    url: "https://www.mofa.gov.tw/News.aspx?n=95&sms=73"
-    link_pattern: 'News_Content\.aspx\?.*\bs=\d+'
-  - id: official_gwytb
-    name: 国台办
-    category: politics
-    type: html_list
-    event_type: cross_strait_policy
-    url: "https://www.gwytb.gov.cn/xwdt/xwfb/wyly/"
-    link_pattern: '/wyly/\d{6}/t\d{8}_\d+\.html?$'
-  - id: official_mofcom
-    name: 商务部
-    category: politics
-    type: html_list
-    event_type: cross_strait_policy
-    url: "https://www.mofcom.gov.cn/"
-    link_pattern: '/art/\d{4}/art_\w+\.html'
-    require: [台湾, 涉台, 对台, 台企, 两岸]
-  - id: official_us_arms_sales
-    name: 美国国务院
-    category: international
-    type: html_list
-    event_type: taiwan_allied_security
-    url: "https://www.state.gov/arms-sales-congressional-notifications/"
-    link_pattern: '/releases/bureau-of-political-military-affairs/\d{4}/\d{2}/.'
-    require: [Taiwan, Taipei Economic, TECRO]
-    date_lag_days: 1            # 页面用华盛顿日期，台北已是次日
-  # 陆委会新闻稿页拒绝程序读取（HTTP 403），不设来源；其消息由中央社、自由时报快线覆盖
 
 # 模型无法作答时仍注明“待核实”发出的标题：subjects 与 actions 各中一词，且不含 exclude
 urgent:
@@ -126,31 +61,3 @@ urgent:
 drills:
   markers: [軍演, 演習, 演訓, 實彈射擊, 實彈演練, 聯合利劍, 海峽雷霆, 正義使命, 戰備警巡, 環台, 圍台]
   unless: [墜毀, 墜海, 相撞, 碰撞, 擦撞, 撞機, 擊落, 開火, 失聯, 翻覆, 沉沒, 罹難, 身亡, 殉職, 死亡]
-
-# 离岛断网（FAST_ALERTS_PROBES=true）。先用 check 确认每个网址从服务器连得上。
-# 注意：部分离岛机关网站的主机可能设在台湾本岛，海缆中断时仍连得上；
-# 上线前须逐一确认主机确实在当地，否则该地区永远不会报警（只会漏报，不会误报）。
-probes:
-  interval_seconds: 60
-  consecutive: 3                # 连续几次全部连不上才算
-  min_hosts: 2                  # 每地至少要有几个曾经连得上的网站
-  control_hosts: [www.cna.com.tw, www.gov.tw, www.hinet.net]
-  areas:
-    - name: 马祖
-      hosts: [www.matsu.gov.tw, www.matsu.idv.tw, www.matsuhb.gov.tw]
-    - name: 澎湖
-      hosts: [www.penghu.gov.tw, www.npu.edu.tw, www.phhg.gov.tw]
-    - name: 金门
-      hosts: [www.kinmen.gov.tw, www.nqu.edu.tw, www.kmhp.mohw.gov.tw]
-
-# 船只滞留（设 AISSTREAM_API_KEY 后启用）。box 为 [南纬界, 西经界, 北纬界, 东经界]，
-# 依公开报道的断缆位置与登陆地大致划定，并非海缆的确切路由；请分析员按航船布告修正。
-ais:
-  min_hours: 3                  # 停留多久
-  max_knots: 3                  # 低于此航速算低速
-  max_gap_hours: 6              # 信号中断超过此时间重新计时
-  ignore_types: [[30, 37], [50, 69]]   # 渔船、拖船、工程船、帆船、引水与公务船、客船
-  zones:
-    - {cable: 台澎三號, area: 澎湖, box: [23.18, 119.88, 23.38, 120.08]}
-    - {cable: 台馬二號與三號（淡水外海）, area: 马祖, box: [25.22, 121.20, 25.42, 121.42]}
-    - {cable: 台馬二號與三號（東引）, area: 马祖, box: [26.28, 120.40, 26.44, 120.58]}

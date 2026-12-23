@@ -1,11 +1,9 @@
-"""python -m app.fast_alerts.cli run | check | stats | correct | test-send | ais-check"""
+"""python -m app.fast_alerts.cli run | check | stats | correct | test-send"""
 
 from __future__ import annotations
 
 import argparse
 import logging
-import os
-import queue
 import signal
 import statistics
 import sys
@@ -15,7 +13,7 @@ from datetime import datetime, timedelta
 
 from ..lock import InstanceLock
 from ..settings import get_settings
-from . import config, inbox, judge, lane, sender, signals, store
+from . import config, judge, lane, sender, store
 
 
 def _lane(conn, cfg: dict, ch: config.Channels, senders: dict) -> lane.Lane:
@@ -29,7 +27,7 @@ def _lane(conn, cfg: dict, ch: config.Channels, senders: dict) -> lane.Lane:
 def run(stop: threading.Event | None = None) -> int:
     settings = get_settings()
     logging.basicConfig(level=settings.log_level, format="%(levelname)s %(message)s")
-    for name in ("httpx", "httpcore", "websockets"):
+    for name in ("httpx", "httpcore"):
         logging.getLogger(name).setLevel(logging.WARNING)
     if not config.flag("FAST_ALERTS_ENABLED"):
         print("FAST_ALERTS_ENABLED is not true; nothing to do.")
@@ -53,38 +51,17 @@ def run(stop: threading.Event | None = None) -> int:
         feishu = sender.Feishu(ch)
         fast = _lane(conn, cfg, ch, feishu.senders())
         logging.info("Fast alerts: %s, %d sources", "live" if ch.live else "trial (analyst only)", len(fast.sources))
-        s, pc, ac = cfg["settings"], cfg.get("probes") or {}, cfg.get("ais") or {}
-        probes = signals.Probes(pc) if config.flag("FAST_ALERTS_PROBES") else None
-        ais_key = os.getenv("AISSTREAM_API_KEY", "").strip()
-        ships = signals.Loitering(ac) if ais_key else None
-        ais = signals.start_ais(ais_key, ac, stop) if ais_key else None
-        desk = inbox.Inbox(conn, feishu, live=ch.live, analysts={
-            x.strip() for x in os.getenv("FAST_ALERTS_ANALYST_OPEN_IDS", "").split(",") if x.strip()})
-        events = inbox.start(ch) if config.flag("FAST_ALERTS_INBOX") and ch.analyst_chat and ch.group_chat else None
-        hours = float(s.get("corroborate_hours", 12))
-        next_poll = next_probe = next_prune = 0.0
+        poll_seconds = float(cfg["settings"].get("poll_seconds", 60))
+        next_poll = next_prune = 0.0
         while not stop.is_set():
-            tick, now = time.monotonic(), signals.utcnow()
+            tick, now = time.monotonic(), lane.utcnow()
             try:
                 if tick >= next_poll:
-                    next_poll = tick + float(s.get("poll_seconds", 60))
+                    next_poll = tick + poll_seconds
                     fast.start_poll(now)
-                found = []
-                if probes and tick >= next_probe:
-                    next_probe = tick + float(pc.get("interval_seconds", 60))
-                    found += [("outage", *x) for x in probes.evaluate(probes.results(), now)]
-                for m in _drain(ais, 5000):
-                    found += [("loiter", *x) for x in ships.message(m, now)]
-                for kind, area, key, detail in found:
-                    signals.raise_signal(conn, kind=kind, area=area, key=key, detail=detail, live=ch.live, now=now,
-                                         hours=hours)
-                for e in _drain(events, 50):
-                    desk.handle(e, now)
                 if tick >= next_prune:
                     next_prune = tick + 3600
                     store.prune(conn, now)
-                    if ships:
-                        ships.prune(now)
                 fast.pump(now)
             except Exception:  # noqa: BLE001 - the watch goes on
                 logging.exception("Fast-alert pass failed")
@@ -98,18 +75,8 @@ def run(stop: threading.Event | None = None) -> int:
         lock.release()
 
 
-def _drain(q: queue.Queue | None, most: int) -> list:
-    out = []
-    while q is not None and len(out) < most:
-        try:
-            out.append(q.get_nowait())
-        except queue.Empty:
-            break
-    return out
-
-
 def check() -> int:
-    """Fetch every source and probe every host once.  Stores and sends nothing."""
+    """Fetch every source once.  Stores and sends nothing."""
     from concurrent.futures import ThreadPoolExecutor
 
     from ..main import COLLECTOR_MAP
@@ -124,8 +91,6 @@ def check() -> int:
             items = lane.fetch(COLLECTOR_MAP[source["type"]], source)
         except Exception as exc:  # noqa: BLE001
             return False, f"[失败] {source['id']}: {type(exc).__name__}: {exc}"
-        if not items:
-            return True, f"[正常] {source['id']}: 目前没有条目"
         newest = items[0]
         return True, (f"[正常] {source['id']}: {len(items)} 篇，{time.monotonic() - start:.1f}s，"
                       f"首篇 {sender.clock(lane.er._aware(newest.published_at))}《{newest.title[:30]}》")
@@ -134,9 +99,6 @@ def check() -> int:
         results = list(pool.map(one, sources))
     for _, line in results:
         print(line)
-    probes = signals.Probes(cfg.get("probes") or {})
-    for host, up in probes.results().items():
-        print(f"[{'连得上' if up else '查无域名' if up is None else '连不上'}] {host}")
     bad = sum(not ok for ok, _ in results)
     print(f"\n来源 {len(results)} 个，失败 {bad} 个。失败的来源不影响其他来源。")
     return 1 if bad == len(results) else 0
@@ -145,9 +107,9 @@ def check() -> int:
 def stats(days: int) -> int:
     get_settings()
     conn = store.connect()
-    since = store.utc(signals.utcnow() - timedelta(days=days))
-    rows = conn.execute("SELECT * FROM alerts WHERE status = 'sent' AND sent_at >= ? AND origin IN ('media', 'official', "
-                        "'event_report') AND message NOT LIKE '%已发到群里%' ORDER BY id", (since,)).fetchall()
+    since = store.utc(lane.utcnow() - timedelta(days=days))
+    rows = conn.execute("SELECT * FROM alerts WHERE status = 'sent' AND sent_at >= ? AND origin IN ('media', 'event_report') "
+                        " AND message NOT LIKE '%已发到群里%' ORDER BY id", (since,)).fetchall()
 
     def minutes(a, b):
         return (datetime.fromisoformat(b) - datetime.fromisoformat(a)).total_seconds() / 60 if a and b else None
@@ -167,28 +129,6 @@ def stats(days: int) -> int:
     return 0
 
 
-def ais_check(minutes: float) -> int:
-    """How many ships the free feed shows in each cable zone: is there coverage at all?"""
-    get_settings()
-    key = os.getenv("AISSTREAM_API_KEY", "").strip()
-    if not key:
-        print("请先在 .env 设 AISSTREAM_API_KEY。", file=sys.stderr)
-        return 2
-    cfg, stop = config.load_config()["ais"], threading.Event()
-    q, seen, end = signals.start_ais(key, cfg, stop), {z["cable"]: set() for z in cfg["zones"]}, time.monotonic() + minutes * 60
-    ships = signals.Loitering({**cfg, "min_hours": 1e9})
-    while time.monotonic() < end:
-        for m in _drain(q, 5000):
-            ships.message(m, signals.utcnow())
-        time.sleep(0.5)
-    stop.set()
-    for mmsi, cable in ships.stays:
-        seen[cable].add(mmsi)
-    for cable, found in seen.items():
-        print(f"{cable}：{len(found)} 艘")
-    return 0
-
-
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="python -m app.fast_alerts.cli")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -200,8 +140,6 @@ def main(argv: list[str] | None = None) -> int:
     co.add_argument("--id", type=int, required=True)
     co.add_argument("--text", required=True)
     sub.add_parser("test-send", help="one test message to the analyst's chat")
-    ai = sub.add_parser("ais-check", help="count ships per cable zone")
-    ai.add_argument("--minutes", type=float, default=10)
     args = p.parse_args(argv)
     try:
         sys.stdout.reconfigure(encoding="utf-8")  # type: ignore[attr-defined]
@@ -213,8 +151,6 @@ def main(argv: list[str] | None = None) -> int:
         return check()
     if args.cmd == "stats":
         return stats(args.days)
-    if args.cmd == "ais-check":
-        return ais_check(args.minutes)
     get_settings()
     if args.cmd == "test-send":
         ch = config.channels()
@@ -223,7 +159,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if result == "sent" else 1
     conn = store.connect()
     try:
-        print(f"已排入更正 {lane.correct(conn, args.id, args.text, signals.utcnow())}，由服务送出。")
+        print(f"已排入更正 {lane.correct(conn, args.id, args.text, lane.utcnow())}，由服务送出。")
         return 0
     except (LookupError, ValueError) as exc:
         print(exc, file=sys.stderr)

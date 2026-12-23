@@ -30,8 +30,8 @@ def clock(value: datetime | None) -> str:
 
 
 def event_message(*, title: str, source_name: str, url: str, reason: str = "", published_at: datetime | None = None,
-                  official: bool = False, unverified: str = "") -> str:
-    head = "【突发事件提醒】" + (f"待核实：{unverified}" if unverified else "官方发布" if official else "媒体报道")
+                  unverified: str = "") -> str:
+    head = "【突发事件提醒】" + (f"待核实：{unverified}" if unverified else "媒体报道")
     lines = [head, "", f"事件：{clean(title)}"]
     if reason:
         lines.append(f"判断：{clean(reason)}")
@@ -44,8 +44,8 @@ def for_group(message: str) -> str:
 
 
 def for_analyst(message: str, note: str = "", alert_id: int | None = None) -> str:
-    """The analyst's copy carries the number used to correct it ("更正 12 …"): the group alert's
-    when given, else its own ({id} is filled in on sending)."""
+    """The analyst's copy carries the number used to correct it (``cli correct``): the group
+    alert's when given, else its own ({id} is filled in on sending)."""
     return message + f"\n\n编号 {alert_id if alert_id is not None else '{id}'}{'｜' + note if note else ''}"
 
 
@@ -72,15 +72,15 @@ class Feishu:
         self._until = time.monotonic() + max(0, int(data.get("expire") or 0) - 300)
         return self._token
 
-    def send(self, chat_id: str, content: dict, msg_type: str = "text") -> str:
+    def text(self, chat_id: str, text: str) -> str:
         token = self._bearer()
         if token is None:
             return "pending"
         try:
             r = self.client.post(f"{BASE}/im/v1/messages", params={"receive_id_type": "chat_id"},
                                  headers={"Authorization": f"Bearer {token}"},
-                                 json={"receive_id": chat_id, "msg_type": msg_type,
-                                       "content": json.dumps(content, ensure_ascii=False)})
+                                 json={"receive_id": chat_id, "msg_type": "text",
+                                       "content": json.dumps({"text": text}, ensure_ascii=False)})
         except CONNECT_ERRORS:
             return "pending"
         except httpx.RequestError:
@@ -97,20 +97,6 @@ class Feishu:
             self._token = ""        # it may be the token; get a fresh one next time
             return "pending"
         return "uncertain"
-
-    def text(self, chat_id: str, text: str) -> str:
-        return self.send(chat_id, {"text": text})
-
-    def reply(self, message_id: str, text: str) -> None:
-        """A best-effort receipt under a member's message."""
-        token = self._bearer()
-        if token is None or self.ch.paused:
-            return
-        try:
-            self.client.post(f"{BASE}/im/v1/messages/{message_id}/reply", headers={"Authorization": f"Bearer {token}"},
-                             json={"msg_type": "text", "content": json.dumps({"text": text}, ensure_ascii=False)})
-        except httpx.HTTPError as exc:
-            logger.info("Feishu reply failed: %s", type(exc).__name__)
 
     def senders(self) -> dict:
         """Audience -> sender.  No sender means queued alerts of that audience wait, then expire."""
