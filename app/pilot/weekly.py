@@ -2,18 +2,14 @@
 
 A draft for the seven days ending ``--week-ending`` is assembled from:
 
-1. **Data**: PLA activity against its 90-day baseline (``pla_baseline``).
-2. **Facts**: valid, not-rejected claims of the week (``pilot.claims``), each
+1. **Facts**: valid, not-rejected claims of the week (``pilot.claims``), each
    numbered and tied to its source article and verbatim quote.
-3. **Hypotheses**: three rival explanations scored on explicit, documented
-   indicator rules (no model involved):
-   H1 structural rise · H2 trigger-driven spikes on a stable baseline ·
-   H3 training/seasonal cycle.
-4. **Key judgments** (optional): written by the strong-tier model from the
+2. **Events**: grouped stories of the week (``pilot.events``).
+3. **Key judgments** (optional): written by the strong-tier model from the
    above only (``prompts/weekly_p4.md``), then checked automatically: each
-   must cite existing facts or the data table, and every number it states
-   must appear in what it cites.  Failing judgments stay in the draft,
-   marked with the reasons, for the analyst to fix or delete.
+   must cite existing facts or data, and every number it states must appear in
+   what it cites.  Failing judgments stay in the draft, marked with the
+   reasons, for the analyst to fix or delete.
 
 Output goes to ``ASSESSMENT_DIR`` (default ``data/assessments/p4``), one
 folder per week end date: ``generated.md`` (as produced), ``draft.md`` (the
@@ -44,7 +40,6 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
-from ..military import pla_baseline as pb
 from . import claims as cl
 from . import events as pilot_events
 from . import revisions as pilot_revisions
@@ -89,84 +84,7 @@ def assessment_dir(program: str = "P4") -> Path:
     return base / program.lower()
 
 
-# ── hypotheses (deterministic indicator rules) ────────────────────────
-
-
-@dataclass(slots=True)
-class Indicator:
-    hypothesis: str
-    name: str
-    reading: str
-    direction: str  # 支持 | 不支持 | 中性 | 資料不足
-
-
-def _same_week_last_year(series, start: date) -> float | None:
-    values = []
-    for i in range(7):
-        d = (start - timedelta(days=364) + timedelta(days=i)).isoformat()
-        v = (series.get(d) or {}).get("aircraft")
-        if v is not None:
-            values.append(v)
-    return sum(values) / len(values) if len(values) >= 4 else None
-
-
-def evaluate_hypotheses(series, view: pb.WeekView, facts: list[dict]) -> list[Indicator]:
-    a = view.metrics["aircraft"]
-    b = a.baseline
-    start = date.fromisoformat(view.start)
-    out: list[Indicator] = []
-
-    # H1: structural rise
-    if b.slope_per_day is None:
-        out.append(Indicator("H1", "90日趨勢", "基線不足", "資料不足"))
-    else:
-        d = "支持" if b.slope_per_day > 0.05 else "不支持" if b.slope_per_day < -0.05 else "中性"
-        out.append(Indicator("H1", "90日趨勢", f"{b.slope_per_day:+.3f} 架次/日", d))
-    if a.ratio_to_baseline is None:
-        out.append(Indicator("H1", "本週/90日基線", "資料不足", "資料不足"))
-    else:
-        r = a.ratio_to_baseline
-        out.append(Indicator("H1", "本週/90日基線", f"{r:.2f}×",
-                             "支持" if r >= 1.3 else "不支持" if r <= 0.8 else "中性"))
-    last_year = _same_week_last_year(series, start)
-    yoy = (a.week_mean / last_year) if (a.week_mean is not None and last_year) else None
-    if yoy is None:
-        out.append(Indicator("H1", "較去年同週", "無去年資料", "資料不足"))
-    else:
-        out.append(Indicator("H1", "較去年同週", f"{yoy:.2f}×",
-                             "支持" if yoy >= 1.3 else "不支持" if yoy <= 0.8 else "中性"))
-
-    # H2: trigger-driven spikes on a stable baseline
-    spike_days = sorted({f.day for f in a.flags if f.flag == "spike"})
-    if not b.sufficient:
-        out.append(Indicator("H2", "異常偏高天數", "基線不足", "資料不足"))
-    else:
-        out.append(Indicator("H2", "異常偏高天數", f"{len(spike_days)} 天" + (f"（{'、'.join(d[5:] for d in spike_days)}）" if spike_days else ""),
-                             "支持" if spike_days else "不支持"))
-    if b.slope_per_day is None:
-        out.append(Indicator("H2", "基線穩定度", "基線不足", "資料不足"))
-    else:
-        out.append(Indicator("H2", "基線穩定度", f"趨勢絕對值 {abs(b.slope_per_day):.3f}",
-                             "支持" if abs(b.slope_per_day) <= 0.05 else "中性"))
-    if spike_days:
-        near = set()
-        for d in spike_days:
-            day = date.fromisoformat(d)
-            near |= {(day + timedelta(days=k)).isoformat() for k in (-1, 0, 1)}
-        triggers = [f for f in facts if f["claim_type"] in ("statement", "exercise", "incident")
-                    and (f["event_date"] or "") in near]
-        out.append(Indicator("H2", "尖峰前後±1日的表態/演習/事件", f"{len(triggers)} 則",
-                             "支持" if triggers else "中性"))
-
-    # H3: training / seasonal cycle
-    if yoy is None:
-        out.append(Indicator("H3", "與去年同週水準相近", "無去年資料", "資料不足"))
-    else:
-        out.append(Indicator("H3", "與去年同週水準相近", f"{yoy:.2f}×",
-                             "支持" if 0.8 < yoy < 1.25 else "不支持"))
-    exercises = [f for f in facts if f["claim_type"] == "exercise"]
-    out.append(Indicator("H3", "本週演習事實", f"{len(exercises)} 則", "中性"))
-    return out
+# ── rival hypotheses ──────────────────────────────────────────────────
 
 
 HYPOTHESES = {
@@ -174,10 +92,6 @@ HYPOTHESES = {
     "H2": "穩定基線上、圍繞政治觸發點的短期尖峰",
     "H3": "主要隨訓練與季節週期起伏",
 }
-RULES_NOTE = (
-    "方向規則（固定、可稽核）：90日趨勢 >+0.05 支持 H1、<-0.05 不支持；本週/基線 ≥1.3 支持 H1、≤0.8 不支持；"
-    "較去年同週 ≥1.3 支持 H1、≤0.8 不支持、介於 0.8–1.25 支持 H3；有異常偏高日支持 H2，尖峰前後±1日有表態/演習/事件則再支持 H2。"
-)
 
 
 # ── judgments and the automatic critic ────────────────────────────────
@@ -258,27 +172,13 @@ class Draft:
     files: dict = field(default_factory=dict)   # extra files written beside draft.md, e.g. worksheet.md
 
 
-def tally_indicators(indicators: list[Indicator]) -> dict[str, dict[str, int]]:
-    tally: dict[str, dict[str, int]] = {}
-    for ind in indicators:
-        t = tally.setdefault(ind.hypothesis, {"支持": 0, "不支持": 0})
-        if ind.direction in t:
-            t[ind.direction] += 1
-    return tally
-
-
 def build_draft(conn: sqlite3.Connection, week_ending: date, *, client=None, use_llm: bool = True,
                 now: datetime | None = None) -> Draft:
-    series = pb.load_series(conn)
-    view = pb.week_view(series, week_ending)
-    start, end = date.fromisoformat(view.start), week_ending
+    start = week_ending - timedelta(days=6)
+    end = week_ending
+    week = (start.isoformat(), end.isoformat())
     facts = cl.claims_between(conn, start, end)
     events = pilot_events.week_events(conn, start, end, facts)
-    data_md = pb.render_week_markdown(view)
-    history_md = "\n".join(
-        pb.render_history_markdown(pb.history(series, week_ending, m)) for m in ("aircraft", "aircraft_crossed")
-    )
-    indicators = evaluate_hypotheses(series, view, facts)
 
     judgments: list[Judgment] = []
     model = error = None
@@ -292,38 +192,29 @@ def build_draft(conn: sqlite3.Connection, week_ending: date, *, client=None, use
         else:
             model = client.model
             payload = {
-                "week": [view.start, view.end],
-                "data_table": data_md + "\n\n歷史對照：\n" + history_md,
-                "hypotheses": {k: v for k, v in HYPOTHESES.items()},
-                "indicators": [vars_(i) for i in indicators],
+                "week": [week[0], week[1]],
+                "hypotheses": dict(HYPOTHESES),
                 "facts": [_fact_payload(n, f) for n, f in enumerate(facts, 1)],
                 "events": pilot_events.events_payload(events),
             }
             judgments, error = draft_judgments(client, payload)
-            indicator_text = " ".join(f"{i.name} {i.reading}" for i in indicators)
-            critic(judgments, facts, data_md + "\n" + history_md + "\n" + indicator_text, (view.start, view.end))
+            critic(judgments, facts, "", week)
 
     state = {
-        "tally": tally_indicators(indicators),
-        "aircraft_ratio": view.metrics["aircraft"].ratio_to_baseline,
-        "indicators": [vars_(i) for i in indicators],
+        "tally": {},
         "judgments": [{"text": j.text, "citations": j.citations, "uses_data": j.uses_data,
                        "confidence": j.confidence} for j in judgments],
         "fact_claim_ids": [f["id"] for f in facts],
     }
-    previous = pilot_revisions.previous_approved(assessment_dir(), view.start)
+    previous = pilot_revisions.previous_approved(assessment_dir(), week[0])
     suggestions = pilot_revisions.suggest(conn, previous, state)
-    md = _render(view, data_md + "\n\n### 歷史對照\n\n" + history_md, indicators, facts, judgments,
+    md = _render(start, end, facts, judgments,
                  events_md=pilot_events.render_events_markdown(events),
                  revisions_md=pilot_revisions.render_markdown(suggestions, previous),
                  model=model, error=error, use_llm=use_llm,
                  now=now or datetime.now(timezone.utc), text_coverage=_text_coverage(conn, start, end))
-    return Draft(view.start, view.end, md, model, error, len(facts), sum(1 for j in judgments if j.notes),
+    return Draft(week[0], week[1], md, model, error, len(facts), sum(1 for j in judgments if j.notes),
                  state=state, revisions=suggestions)
-
-
-def vars_(ind: Indicator) -> dict:
-    return {"hypothesis": ind.hypothesis, "name": ind.name, "reading": ind.reading, "direction": ind.direction}
 
 
 def _fact_payload(n: int, f: dict) -> dict:
@@ -343,14 +234,14 @@ def _text_coverage(conn: sqlite3.Connection, start: date, end: date) -> tuple[in
     return int(row[0] or 0), int(row[1] or 0)
 
 
-def _render(view, data_md, indicators, facts, judgments, *, model, error, use_llm, now, text_coverage,
+def _render(start: date, end: date, facts, judgments, *, model, error, use_llm, now, text_coverage,
             events_md: str = "", revisions_md: str = "") -> str:
     L: list[str] = [
-        f"# 台海安全週報（草稿）{view.start} 至 {view.end}",
+        f"# 台海安全週報（草稿）{start.isoformat()} 至 {end.isoformat()}",
         "",
         f"> 狀態：草稿，待分析員審核。生成於 {now.astimezone(timezone.utc).strftime('%Y-%m-%d %H:%M')} UTC；"
         f"研判要點模型：{model or '未使用'}。",
-        "> 本稿只使用系統已存資料；數據與事實段落為自動整理，研判要點須經分析員核對。",
+        "> 本稿只使用系統已存資料；事實段落為自動整理，研判要點須經分析員核對。",
         "",
         "## 一、研判要點",
         "",
@@ -366,16 +257,7 @@ def _render(view, data_md, indicators, facts, judgments, *, model, error, use_ll
         L.append(f"{i}. {j.text} {cites}（把握：{j.confidence or '未標'}）")
         if j.notes:
             L.append(f"   - ⚠ 自動檢查：{'；'.join(j.notes)}")
-    L += ["", "## 二、共軍活動數據（國防部每日公布）", "", data_md, "",
-          "## 三、假設評估", ""]
-    for key, label in HYPOTHESES.items():
-        L.append(f"- **{key}** {label}")
-    L += ["", "| 假設 | 指標 | 讀數 | 方向 |", "|---|---|---|---|"]
-    for ind in indicators:
-        L.append(f"| {ind.hypothesis} | {ind.name} | {ind.reading} | {ind.direction} |")
-    tally = tally_indicators(indicators)
-    L += ["", "合計：" + "；".join(f"{h} 支持 {t['支持']}、不支持 {t['不支持']}" for h, t in tally.items()),
-          "", f"> {RULES_NOTE}", "", "## 四、本週事實", "", "### 本週事件", "", events_md or "（無）", ""]
+    L += ["", "## 二、本週事實", "", "### 本週事件", "", events_md or "（無）", ""]
     if not facts:
         L.append("（本週無已抽取的有效事實。可執行 `python -m app.pilot.claims extract --days 7`。）")
     by_type: dict[str, list[tuple[int, dict]]] = {}
@@ -394,20 +276,16 @@ def _render(view, data_md, indicators, facts, judgments, *, model, error, use_ll
         L.append("")
     total, with_text = text_coverage
     gaps = []
-    if view.missing_days:
-        gaps.append(f"國防部缺報日期：{'、'.join(view.missing_days)}")
-    if not view.metrics["aircraft"].baseline.sufficient:
-        gaps.append("共機基線不足（前 90 日資料少於 30 天），異常判斷暫停")
     if total:
         gaps.append(f"本週試點範圍文章 {total} 篇，有全文 {with_text} 篇（{with_text / total:.0%}）")
     unreviewed = sum(1 for f in facts if f["review_status"] != "confirmed")
     if unreviewed:
         gaps.append(f"{unreviewed} 則事實尚未經分析員審核")
-    L += ["## 五、資料缺口", ""] + ([f"- {g}" for g in gaps] or ["- 無"]) + ["", "## 六、來源", ""]
+    L += ["## 三、資料缺口", ""] + ([f"- {g}" for g in gaps] or ["- 無"]) + ["", "## 四、來源", ""]
     for n, f in enumerate(facts, 1):
         L.append(f"[{n}] {f['source_name']}〈{f['title']}〉{f['url']}")
     if revisions_md:
-        L += ["", "## 七、建議修訂（與上次核准週報比較）", "",
+        L += ["", "## 五、建議修訂（與上次核准週報比較）", "",
               revisions_md, "",
               "> 逐項以 `python -m app.pilot.weekly revision --week-ending <日期> --id <N> accept|dismiss "
               "--reviewer <姓名>` 決定；仍有未決項時不能核准。"]

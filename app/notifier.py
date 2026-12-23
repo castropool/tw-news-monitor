@@ -170,17 +170,26 @@ class RecordingNotifier(Notifier):
 class FeishuNotifier(Notifier):
     """Send digest to Feishu webhook."""
 
-    MAX_MESSAGE_LENGTH = 30000
+    MAX_MESSAGE_LENGTH = 4000
 
-    def __init__(self, webhook_url: str, app_id: str = "", app_secret: str = "", chat_id: str = ""):
-        if not webhook_url:
-            raise ValueError("FEISHU_WEBHOOK_URL is not set")
+    def __init__(self, webhook_url: str = "", app_id: str = "", app_secret: str = "", chat_id: str = ""):
+        if not webhook_url and not (app_id and app_secret and chat_id):
+            raise ValueError("FEISHU_WEBHOOK_URL or FEISHU_APP_ID/FEISHU_APP_SECRET/FEISHU_CHAT_ID is not set")
         self._webhook_url = webhook_url
         self._app_id = app_id
         self._app_secret = app_secret
         self._chat_id = chat_id
 
     def send(self, text: str) -> bool:
+        if not self._webhook_url:
+            try:
+                from .feishu import send_text as _send_text
+                _send_text(text, self._app_id, self._app_secret, self._chat_id)
+                logger.info("Feishu app notification sent (length=%d)", len(text))
+                return True
+            except Exception as e:
+                logger.error("Feishu app send failed: %s", e)
+                return False
         payload = {
             "msg_type": "text",
             "content": {"text": text},
@@ -269,15 +278,16 @@ def create_notifier(notifier_type: str | None = None) -> Notifier:
 
     if notifier_type == "feishu":
         webhook = os.getenv("FEISHU_WEBHOOK_URL", "").strip()
-        if not webhook:
-            logger.error(
-                "NOTIFIER=feishu but FEISHU_WEBHOOK_URL is not set. "
-                "Set FEISHU_WEBHOOK_URL in .env or change NOTIFIER=console."
-            )
-            raise SystemExit(1)
         fs_id = os.getenv("FEISHU_APP_ID", "").strip()
         fs_secret = os.getenv("FEISHU_APP_SECRET", "").strip()
         fs_chat = os.getenv("FEISHU_CHAT_ID", "").strip()
+        if not webhook and not (fs_id and fs_secret and fs_chat):
+            logger.error(
+                "NOTIFIER=feishu but neither FEISHU_WEBHOOK_URL nor "
+                "FEISHU_APP_ID/FEISHU_APP_SECRET/FEISHU_CHAT_ID is set. "
+                "Set one of them in .env or change NOTIFIER=console."
+            )
+            raise SystemExit(1)
         return FeishuNotifier(webhook, app_id=fs_id, app_secret=fs_secret, chat_id=fs_chat)
 
     if notifier_type == "telegram":

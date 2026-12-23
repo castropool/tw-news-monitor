@@ -81,11 +81,26 @@ PROMPT_PATH = ROOT / "prompts" / "event_report.md"
 JUDGE_PROMPT_PATH = ROOT / "prompts" / "event_suddenness.md"
 RULES_PATH = ROOT / "config" / "importance_rules.yaml"
 LEVELS = {"normal": 0, "important": 1, "critical": 2}
-PARTS = (("change", "事件經過"), ("background", "來龍去脈"), ("impact", "各方反應與直接影響"),
-         ("basis", "研判依據"), ("next", "後續節點與待核事項"))
-MUST_CITE = ("change", "background")
-TIMELINE_KINDS = ("發生", "發佈", "生效", "預定", "待公告")
-CHECK = "⚠ 自動檢查"
+PARTS = (
+    ("overview", "事件基本情况"),
+    ("mainland_impact", "事件影响与危害"),
+    ("lai_gov_assessment", "赖清德政府内部评估"),
+)
+MUST_CITE = ()
+TIMELINE_KINDS = ("发生", "发布", "生效", "预定", "待公告", "發生", "發佈", "預定")
+CHECK = "⚠ 自动检查"
+_LEGACY_CHECK = "⚠ 自動檢查"
+_ANY_CITE_RE = re.compile(r"〔\??\d+〕")
+_DISCLAIMER_LINE_RE = re.compile(r"^以下为基于公开事实的研判推演[。：:]?$")
+
+
+def _tidy_sc(text) -> str:
+    """Normalize to mainland quotes, strip stray inline citations and meta disclaimers."""
+    s = str(text or "").strip()
+    s = _ANY_CITE_RE.sub("", s)
+    s = s.replace("「", "“").replace("」", "”").replace("『", "‘").replace("』", "’")
+    lines = [ln for ln in s.splitlines() if not _DISCLAIMER_LINE_RE.match(ln.strip())]
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
 
 
 def _flag(name: str, default: bool = False) -> bool:
@@ -630,8 +645,15 @@ def gather(db, event_id: str, cfg: dict, now: datetime, *, fetch: bool | None = 
     s = cfg["settings"]
     row = conn.execute("SELECT type, title, first_seen FROM event_reports WHERE event_id = ?", (event_id,)).fetchone()
     etype, title, first_seen = row
-    rows = conn.execute("SELECT url, type FROM event_report_articles WHERE event_id = ? ORDER BY score DESC, added_at",
-                        (event_id,)).fetchall()
+    rows = conn.execute(
+        "SELECT e.url, e.type FROM event_report_articles e "
+        "LEFT JOIN article_texts t ON t.url = e.url "
+        "LEFT JOIN articles a ON a.url = e.url "
+        "WHERE e.event_id = ? "
+        "ORDER BY CASE WHEN length(coalesce(t.text, '')) >= 100 THEN 1 ELSE 0 END DESC, "
+        "e.score DESC, length(coalesce(a.summary, '')) DESC, e.added_at",
+        (event_id,),
+    ).fetchall()
     urls = [r[0] for r in rows][: int(s.get("max_members", 6))]
     # The most relevant reports, then in time order (first report first) for the narrative.
     members = sorted(_articles(db, urls), key=lambda a: (_aware(a.published_at) or _aware(a.fetched_at), a.url))
@@ -655,8 +677,16 @@ def gather(db, event_id: str, cfg: dict, now: datetime, *, fetch: bool | None = 
 
 def _type_view(cfg: dict, tid: str) -> dict:
     t = (cfg.get("types") or {}).get(tid) or {}
-    return {"id": tid, "code": t.get("code"), "name": t.get("name"), "focus": t.get("focus"),
-            "points": t.get("points") or [], "timing": t.get("timing"), "nodes": t.get("nodes") or []}
+    return {
+        "id": tid,
+        "code": t.get("code"),
+        "name": t.get("name"),
+        "focus": t.get("focus"),
+        "points": t.get("points") or [],
+        "timing": t.get("timing"),
+        "nodes": t.get("nodes") or [],
+        "tw_agency": t.get("tw_agency") or {},
+    }
 
 
 def payload(material: dict, cfg: dict) -> dict:
@@ -686,6 +716,8 @@ class Report:
     notes: dict = field(default_factory=dict)       # part -> check notes
     error: str | None = None
     model: str | None = None
+    tw_agency: str = ""
+    headings: dict = field(default_factory=dict)
 
     @property
     def n_flagged(self) -> int:
@@ -716,15 +748,15 @@ def check(rep: Report, sources: list[dict], cfg: dict) -> None:
     """⚠ notes per part: missing or unknown citations, unverified numbers, internal labels."""
     by_n = {s["n"]: s for s in sources}
     base = _type_numbers(cfg, rep.type)
-    for key, label in (("title", "標題"), ("summary", "摘要")):
+    all_src_nums = base.union(*(_source_numbers(s) for s in sources)) if sources else set(base)
+    for key, _label in (("title", "标题"), ("summary", "摘要")):
         text = getattr(rep, key)
         issues = []
         if rpt._jargon(text):
-            issues.append("內部術語：" + "、".join(rpt._jargon(text)))
-        allowed = base.union(*(_source_numbers(s) for s in sources)) if sources else base
-        bad = rpt._unverified(text, allowed)
+            issues.append("内部术语：" + "、".join(rpt._jargon(text)))
+        bad = rpt._unverified(text, all_src_nums)
         if bad:
-            issues.append("數字未見於材料：" + "、".join(bad))
+            issues.append("数字未见于材料：" + "、".join(bad))
         rep.notes[key] = issues
     for key, _label in PARTS:
         text = rep.parts.get(key, "")
@@ -733,29 +765,34 @@ def check(rep: Report, sources: list[dict], cfg: dict) -> None:
         if not text.strip():
             issues.append("缺少本部分")
         elif key in MUST_CITE and not cited:
-            issues.append("沒有引用材料")
+            issues.append("没有引用材料")
         missing = sorted({n for n in cited if n not in by_n})
         if missing:
             issues.append("引用了不存在的材料：" + "、".join(f"〔{n}〕" for n in missing))
-        allowed = base.union(*(_source_numbers(by_n[n]) for n in cited if n in by_n)) if cited else set(base)
-        bad = rpt._unverified(text, allowed)
+        if cited:
+            allowed = base.union(*(_source_numbers(by_n[n]) for n in cited if n in by_n))
+        else:
+            allowed = set(all_src_nums)
+        heading_text = (rep.headings or {}).get(key, "")
+        bad = rpt._unverified(f"{heading_text} {text}", allowed)
         if bad:
-            issues.append("數字未見於所引材料：" + "、".join(bad))
-        if rpt._jargon(text):
-            issues.append("內部術語：" + "、".join(rpt._jargon(text)))
+            issues.append("数字未见于材料：" + "、".join(bad))
+        jargon = rpt._jargon(f"{heading_text} {text}")
+        if jargon:
+            issues.append("内部术语：" + "、".join(jargon))
         rep.notes[key] = issues
     issues = []
     for item in rep.timeline:
         refs = [r for r in item.get("refs") or [] if isinstance(r, int)]
         if item.get("kind") not in TIMELINE_KINDS:
-            issues.append(f"時間記錄類別不明：{item.get('kind')}")
+            issues.append(f"时间记录类别不明：{item.get('kind')}")
         if any(r not in by_n for r in refs):
-            issues.append(f"時間記錄引用了不存在的材料：{item.get('date')}")
+            issues.append(f"时间记录引用了不存在的材料：{item.get('date')}")
         allowed = base.union(*(_source_numbers(by_n[r]) for r in refs if r in by_n))
-        if item.get("kind") not in ("預定", "待公告"):
+        if item.get("kind") not in ("预定", "預定", "待公告"):
             bad = rpt._unverified(f"{item.get('date', '')} {item.get('text', '')}", allowed)
             if bad:
-                issues.append(f"時間記錄「{item.get('date')}」的數字未見於所引材料：" + "、".join(bad))
+                issues.append(f"时间记录「{item.get('date')}」的数字未见于所引材料：" + "、".join(bad))
     rep.notes["timeline"] = issues
 
 
@@ -775,11 +812,24 @@ def write(client, material: dict, cfg: dict) -> Report:
     allowed_types = {material["type"], *material["candidate_types"]}
     chosen = str(result.get("type") or "")
     rep.type = chosen if chosen in allowed_types else material["type"]
-    rep.title = rpt._tidy(result.get("title"))
-    rep.summary = rpt._tidy(result.get("summary"))
-    rep.parts = {key: rpt._tidy(result.get(key)) for key, _ in PARTS}
+    rep.title = _tidy_sc(result.get("title")).rstrip("。")
+    rep.summary = _tidy_sc(result.get("summary"))
+    default_agency = str((((cfg.get("types") or {}).get(rep.type) or {}).get("tw_agency") or {}).get("primary") or "")
+    rep.tw_agency = _tidy_sc(result.get("tw_agency")) or default_agency
+    assess_h = _tidy_sc(result.get("assessment_heading")).rstrip("。")
+    if not assess_h:
+        assess_h = f"赖清德政府（{rep.tw_agency}）评估考量" if rep.tw_agency else "赖清德政府评估考量"
+    elif "赖清德政府" not in assess_h:
+        prefix = f"赖清德政府（{rep.tw_agency}）评估考量：" if rep.tw_agency else "赖清德政府评估考量："
+        assess_h = prefix + assess_h
+    rep.headings = {
+        "overview": _tidy_sc(result.get("overview_heading")).rstrip("。") or "事件基本情况",
+        "mainland_impact": _tidy_sc(result.get("impact_heading")).rstrip("。") or "事件影响与危害",
+        "lai_gov_assessment": assess_h,
+    }
+    rep.parts = {key: _tidy_sc(result.get(key)) for key, _ in PARTS}
     timeline = result.get("timeline") if isinstance(result.get("timeline"), list) else []
-    rep.timeline = [{"date": rpt._tidy(t.get("date")), "kind": rpt._tidy(t.get("kind")), "text": rpt._tidy(t.get("text")),
+    rep.timeline = [{"date": _tidy_sc(t.get("date")), "kind": _tidy_sc(t.get("kind")), "text": _tidy_sc(t.get("text")),
                      "refs": [r for r in (t.get("refs") or []) if isinstance(r, int)]}
                     for t in timeline if isinstance(t, dict) and t.get("text")]
     check(rep, material["sources"], cfg)
@@ -787,7 +837,7 @@ def write(client, material: dict, cfg: dict) -> Report:
 
 
 def body_chars(rep: Report) -> int:
-    text = rpt._plain(" ".join(rep.parts.get(k, "") for k, _ in PARTS))
+    text = rpt._plain(" ".join([rep.summary or ""] + [rep.parts.get(k, "") for k, _ in PARTS]))
     return len(re.findall(r"[㐀-鿿]", text))
 
 
@@ -809,57 +859,72 @@ def render(rep: Report, material: dict, cfg: dict, now: datetime) -> str:
     s = cfg["settings"]
     members = [x for x in material["sources"] if x["role"] == "本次報導"]
     first = min((x["date"] for x in members if x["date"]), default="")
-    status = "草稿（未經分析員核准，不會發送）"
-    L = [f"# 事件報告：{rep.title or material['title']}", "",
-         f"> 狀態：{status}｜類型：{t.get('code', '')} {t.get('name', rep.type)}｜首見：{first}｜"
-         f"本次報導 {len(members)} 篇｜生成：{now.astimezone(TAIPEI):%Y-%m-%d %H:%M}"]
+    status = "草稿（未经分析员核准，不会发送）"
+    L = [f"# 突发事件专报：{rep.title or material['title']}", "",
+         f"> 状态：{status}｜类型：{t.get('code', '')} {t.get('name', rep.type)}｜首见：{first}｜"
+         f"本次报道 {len(members)} 篇｜生成：{now.astimezone(TAIPEI):%Y-%m-%d %H:%M}"]
     if material.get("sudden"):
-        L += [f"> 突發判定：{'；'.join(material['sudden'])}"]
+        L += [f"> 突发判定：{'；'.join(material['sudden'])}"]
     L.append("")
     if rep.error:
-        L += [f"（未能寫成：{rep.error}。觸發報導：{material['title']}）", ""]
+        L += [f"（未能写成：{rep.error}。触发报道：{material['title']}）", ""]
         return "\n".join(L)
     for key in ("title", "summary"):
         if rep.notes.get(key):
-            L += [f"{CHECK}（{'標題' if key == 'title' else '摘要'}）：" + "；".join(rep.notes[key])]
+            L += [f"{CHECK}（{'标题' if key == 'title' else '摘要'}）：" + "；".join(rep.notes[key])]
     if rep.summary:
-        L += [f"**摘要：**{renumber(rep.summary)}", ""]
-    for i, (key, label) in enumerate(PARTS):
-        L += [f"## {rpt.CHINESE_NUMERALS[i]}、{label}", "", renumber(rep.parts.get(key, ""))]
+        L += [_tidy_sc(rep.summary), ""]
+    for i, (key, default_label) in enumerate(PARTS):
+        heading = (rep.headings or {}).get(key) or default_label
+        L += [f"## {rpt.CHINESE_NUMERALS[i]}、{heading}", "", _tidy_sc(rep.parts.get(key, ""))]
         if rep.notes.get(key):
             L += ["", f"{CHECK}：" + "；".join(rep.notes[key])]
         L.append("")
-    if rep.timeline:
-        L += ["## 時間記錄", "", "| 日期 | 類別 | 事項 | 出處 |", "|---|---|---|---|"]
-        for item in rep.timeline:
-            refs = "".join(renumber(f"〔{r}〕") for r in item["refs"]) or "—"
-            L.append(f"| {item['date']} | {item['kind']} | {item['text'].replace('|', '／')} | {refs} |")
-        if rep.notes.get("timeline"):
-            L += ["", f"{CHECK}：" + "；".join(rep.notes["timeline"])]
-        L.append("")
+    if rep.notes.get("timeline"):
+        L += [f"{CHECK}（时间记录）：" + "；".join(rep.notes["timeline"]), ""]
     n = body_chars(rep)
-    if n < int(s.get("min_chars", 900)) or n > int(s.get("max_chars", 1700)):
-        L += [f"（字數提示：正文約 {n} 字，目標 {s.get('target_chars', 1200)} 字。）", ""]
-    if order:
-        L += ["注釋："]
-        for i, num in enumerate(order, 1):
-            src = by_n[num]
-            note = rpt._note({"source_name": src["source_name"], "title": src["title"], "url": src["url"],
-                              "article_date": src["date"]})
-            L.append(f"〔{i}〕{note}")
+    if n < int(s.get("min_chars", 1200)) or n > int(s.get("max_chars", 2600)):
+        L += [f"（字数提示：正文约 {n} 字，目标 {s.get('target_chars', 1850)} 字。）", ""]
     return "\n".join(L).rstrip() + "\n"
 
 
-def save(conn: sqlite3.Connection, rep: Report, material: dict, markdown: str, now: datetime) -> Path:
+def _safe_docx_name(title: str, now: datetime) -> str:
+    cleaned = re.sub(r'[\\/:*?"<>|\r\n\t]+', "", (title or "").strip()).replace(" ", "")
+    short = cleaned[:24] if cleaned else "report"
+    return f"突发事件专报_{now.astimezone(TAIPEI):%Y%m%d}_{short}.docx"
+
+
+def save(conn: sqlite3.Connection, rep: Report, material: dict, markdown: str, now: datetime, *, cfg: dict | None = None) -> Path:
+    from .event_report_docx import build_event_report_docx
+
     folder = reports_root() / material["event_id"][4:12] / material["event_id"]
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "generated.md").write_text(markdown, encoding="utf-8")
     (folder / "draft.md").write_text(markdown, encoding="utf-8")
     (folder / "sources.json").write_text(json.dumps(material["sources"], ensure_ascii=False, indent=2), encoding="utf-8")
-    meta = {"event_id": material["event_id"], "type": rep.type, "trigger_title": material["title"],
-            "report_title": rep.title, "summary": rep.summary, "change": rep.parts.get("change", ""),
-            "status": "draft", "generated_at": now.isoformat(), "model": rep.model, "flagged": rep.n_flagged,
-            "chars": body_chars(rep), "sudden": material.get("sudden") or [], "urls": [s["url"] for s in material["sources"] if s["role"] == "本次報導"]}
+    docx_name = _safe_docx_name(rep.title, now)
+    build_event_report_docx(rep, material, cfg or load_config(), now, folder / docx_name, parts_spec=PARTS)
+    overview_text = rep.parts.get("overview", "")
+    meta = {
+        "event_id": material["event_id"],
+        "type": rep.type,
+        "tw_agency": rep.tw_agency,
+        "headings": rep.headings,
+        "timeline": rep.timeline,
+        "trigger_title": material["title"],
+        "report_title": rep.title,
+        "summary": rep.summary,
+        "overview": overview_text,
+        "change": overview_text,
+        "docx_file": docx_name,
+        "status": "draft",
+        "generated_at": now.isoformat(),
+        "model": rep.model,
+        "flagged": rep.n_flagged,
+        "chars": body_chars(rep),
+        "sudden": material.get("sudden") or [],
+        "urls": [s["url"] for s in material["sources"] if s["role"] in ("本次报道", "本次報導")],
+    }
     (folder / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
     conn.execute("UPDATE event_reports SET status = 'draft', type = ?, generated_at = ?, folder = ?, error = NULL "
                  "WHERE event_id = ?", (rep.type, now.isoformat(), str(folder), material["event_id"]))
@@ -881,7 +946,7 @@ def generate(db, event_id: str, cfg: dict, now: datetime, *, client=None, fetch:
                      (rep.error, event_id))
         conn.commit()
         return {"event_id": event_id, "status": "error", "error": rep.error}
-    folder = save(conn, rep, material, render(rep, material, cfg, now), now)
+    folder = save(conn, rep, material, render(rep, material, cfg, now), now, cfg=cfg)
     return {"event_id": event_id, "status": "draft", "folder": str(folder), "flagged": rep.n_flagged}
 
 
@@ -969,9 +1034,10 @@ def decide(conn: sqlite3.Connection, event_id: str, decision: str, reviewer: str
     folder = _folder_of(conn, event_id)
     meta = _read_json(folder / "meta.json")
     final = (folder / "draft.md").read_text(encoding="utf-8")
-    if decision == "approved" and CHECK in final:
+    if decision == "approved" and (CHECK in final or _LEGACY_CHECK in final):
         raise RuntimeError("draft still contains ⚠ automatic-check notes; fix or delete those passages first")
     if decision == "approved":
+        final = final.replace("草稿（未经分析员核准，不会发送）", f"已核准（{reviewer}）")
         final = final.replace("草稿（未經分析員核准，不會發送）", f"已核准（{reviewer}）")
         (folder / "approved.md").write_text(final, encoding="utf-8")
     generated = (folder / "generated.md").read_text(encoding="utf-8")

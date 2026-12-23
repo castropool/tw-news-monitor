@@ -40,6 +40,8 @@ import sys
 from datetime import date, datetime, timedelta, timezone
 
 from .. import programs as prog
+from ..election_cycle import clean_cycle_summary, group_cycle_articles, load_election_cycle_config, resolve_active_phase
+from ..models import Article
 from ..pilot import claims as cl
 from ..pilot import revisions as pilot_revisions
 from ..pilot.weekly import (
@@ -135,6 +137,22 @@ def build(conn: sqlite3.Connection, week_ending: date, *, client=None, use_llm: 
 
     week = (start, week_ending)
     items = cross_program_items(conn, start, week_ending)
+    cycle_meta, cycle_facts, cycle_index_md = collect_election_cycle_materials(conn, start, week_ending)
+    cycle_ch: rp.Chapter | None = None
+    cycle_md = ""
+    if cycle_meta.get("enabled"):
+        if not use_llm and cycle_facts:
+            cycle_ch = rp.Chapter("ELECTION_CYCLE", error="以 --no-llm 產生")
+        else:
+            cycle_ch = rp.write_election_cycle_chapter(
+                client if use_llm else None,
+                cycle_meta["phase"],
+                cycle_meta["heading"],
+                cycle_facts,
+                cycle_meta["groups"],
+                week,
+            )
+        cycle_md = rp.render_election_cycle_chapter(cycle_meta["heading"], cycle_ch, cycle_facts)
     prose: dict[str, rp.Chapter] = {}
     for pid, d in chapters.items():
         if not use_llm and d.facts:
@@ -150,10 +168,10 @@ def build(conn: sqlite3.Connection, week_ending: date, *, client=None, use_llm: 
                 r["text"] = f"[{pid}] {r['text']}"
     model = getattr(client, "model", None) if use_llm else None
     md = render_report(start, week_ending, overview, prose, chapters, model=model, now=now,
-                       open_revisions=len(revisions))
-    worksheet = render(start, week_ending, chapters, items, labels, model=model, now=now)
+                       open_revisions=len(revisions), election_section=cycle_md)
+    worksheet = render(start, week_ending, chapters, items, labels, model=model, now=now, election_index=cycle_index_md)
     flagged = (sum(ch.n_flagged for ch in prose.values()) + sum(1 for p in overview.paragraphs if p.notes)
-               + (1 if overview.notes else 0))
+               + (1 if overview.notes else 0) + (cycle_ch.n_flagged if cycle_ch is not None else 0))
     state = {
         "programs": {pid: d.state for pid, d in chapters.items()},
         "overview": {"title": overview.title, "error": overview.error,
@@ -163,6 +181,23 @@ def build(conn: sqlite3.Connection, week_ending: date, *, client=None, use_llm: 
                          "sections": [{"heading": s.heading, "body": s.body, "confidence": s.confidence}
                                       for s in ch.sections]}
                    for pid, ch in prose.items()},
+        "election_cycle": {
+            **cycle_meta,
+            "report": (
+                {
+                    "title": cycle_ch.title,
+                    "lead": cycle_ch.lead,
+                    "watch": cycle_ch.watch,
+                    "error": cycle_ch.error,
+                    "sections": [
+                        {"heading": s.heading, "body": s.body, "confidence": s.confidence}
+                        for s in cycle_ch.sections
+                    ],
+                }
+                if cycle_ch is not None
+                else None
+            ),
+        },
     }
     error = overview.error if overview.error and overview.error != "各章均無分論點" else None
     return Draft(start.isoformat(), week_ending.isoformat(), md, model, error,
@@ -170,12 +205,201 @@ def build(conn: sqlite3.Connection, week_ending: date, *, client=None, use_llm: 
                  program=PROGRAM, files={"worksheet.md": worksheet})
 
 
+
+_CYCLE_HEADINGS = {
+    "by_election": "立委補選",
+    "general_2028": "2028總統、立委選舉",
+}
+
+
+def _parse_iso_dt(raw: str | None) -> datetime | None:
+    if not raw:
+        return None
+    try:
+        return datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def _collapse_ws(text: str | None) -> str:
+    return " ".join((text or "").split())
+
+
+def collect_election_cycle_materials(
+    conn: sqlite3.Connection,
+    start: date,
+    end: date,
+    *,
+    cycle_cfg: dict | None = None,
+    max_facts: int = 36,
+    per_group_index_limit: int = 8,
+) -> tuple[dict, list[dict], str]:
+    """Collect deduplicated election-cycle facts (for LLM prose) and worksheet index."""
+    cfg = load_election_cycle_config() if cycle_cfg is None else cycle_cfg
+    phase_key, phase_cfg = resolve_active_phase(cfg, end)
+    if not phase_key or not phase_cfg:
+        return {"enabled": False, "phase": None, "heading": None, "total": 0, "matched_urls": 0, "groups": {}}, [], ""
+
+    heading = _CYCLE_HEADINGS.get(phase_key) or str(phase_cfg.get("heading") or phase_key)
+    has_texts = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='article_texts'"
+    ).fetchone() is not None
+    if has_texts:
+        rows = conn.execute(
+            "SELECT a.source_id, a.source_name, a.category, a.title, a.url, a.published_at, a.fetched_at, a.position, a.summary, t.text "
+            "FROM articles a "
+            "LEFT JOIN article_texts t ON t.url = a.url "
+            "WHERE substr(COALESCE(a.published_at, a.fetched_at), 1, 10) BETWEEN ? AND ? "
+            "ORDER BY COALESCE(a.published_at, a.fetched_at) DESC",
+            (start.isoformat(), end.isoformat()),
+        ).fetchall()
+    else:
+        raw_rows = conn.execute(
+            "SELECT source_id, source_name, category, title, url, published_at, fetched_at, position, summary "
+            "FROM articles "
+            "WHERE substr(COALESCE(published_at, fetched_at), 1, 10) BETWEEN ? AND ? "
+            "ORDER BY COALESCE(published_at, fetched_at) DESC",
+            (start.isoformat(), end.isoformat()),
+        ).fetchall()
+        rows = [(*r, None) for r in raw_rows]
+
+    now_fallback = datetime.now(timezone.utc)
+    articles: list[Article] = []
+    full_texts: dict[str, str] = {}
+    for source_id, source_name, category, title, url, pub_raw, fetch_raw, pos, summary, text in rows:
+        pub_dt = _parse_iso_dt(pub_raw)
+        fetch_dt = _parse_iso_dt(fetch_raw) or pub_dt or now_fallback
+        art_url = url or ""
+        if text and art_url:
+            full_texts[art_url] = text
+        articles.append(
+            Article(
+                source_id=source_id or "",
+                source_name=source_name or "",
+                category=category or "",
+                title=title or "",
+                url=art_url,
+                published_at=pub_dt,
+                fetched_at=fetch_dt,
+                position=int(pos or 0),
+                summary=summary,
+            )
+        )
+
+    groups, matched_urls = group_cycle_articles(articles, phase_key, phase_cfg)
+    group_counts: dict[str, int] = {}
+    deduped_groups: list[tuple[str, list[Article]]] = []
+    index_lines = [f"## 專題索引：{heading}", ""]
+    if not groups:
+        index_lines.append("（本週未見相關新進展。）")
+    else:
+        for group_name, items in groups:
+            by_title: dict[str, Article] = {}
+            for item in items:
+                norm_title = (item.title or "").strip()
+                if not norm_title:
+                    continue
+                existing = by_title.get(norm_title)
+                if existing is None:
+                    by_title[norm_title] = item
+                else:
+                    # Prefer direct publisher URL or an item with full text
+                    cur_score = (1 if full_texts.get(item.url) else 0, 0 if "news.google.com" in item.url else 1)
+                    old_score = (1 if full_texts.get(existing.url) else 0, 0 if "news.google.com" in existing.url else 1)
+                    if cur_score > old_score:
+                        by_title[norm_title] = item
+            deduped = list(by_title.values())
+            deduped.sort(key=lambda a: (a.published_at or a.fetched_at), reverse=True)
+            group_counts[group_name] = len(deduped)
+            deduped_groups.append((group_name, deduped))
+            index_lines.append(f"### {group_name}")
+            index_lines.append("")
+            for item in deduped[:per_group_index_limit]:
+                day = (item.published_at or item.fetched_at).strftime("%Y-%m-%d")
+                index_lines.append(f"- {day}｜{item.source_name}《{item.title}》{item.url}")
+            if len(deduped) > per_group_index_limit:
+                index_lines.append(f"- ……另有 {len(deduped) - per_group_index_limit} 則相關報導。")
+            index_lines.append("")
+
+    # Round-robin selection across groups, prioritizing items with full text within each group
+    ordered_queues: list[tuple[str, list[Article]]] = []
+    for group_name, deduped in deduped_groups:
+        ranked = sorted(
+            deduped,
+            key=lambda a: (
+                1 if full_texts.get(a.url) else 0,
+                0 if "news.google.com" in a.url else 1,
+                (a.published_at or a.fetched_at).timestamp(),
+            ),
+            reverse=True,
+        )
+        ordered_queues.append((group_name, ranked))
+
+    selected: list[tuple[str, Article]] = []
+    seen_urls: set[str] = set()
+    ptrs = [0] * len(ordered_queues)
+    while len(selected) < max_facts:
+        progressed = False
+        for qi, (group_name, queue) in enumerate(ordered_queues):
+            while ptrs[qi] < len(queue) and queue[ptrs[qi]].url in seen_urls:
+                ptrs[qi] += 1
+            if ptrs[qi] < len(queue):
+                item = queue[ptrs[qi]]
+                ptrs[qi] += 1
+                selected.append((group_name, item))
+                seen_urls.add(item.url)
+                progressed = True
+                if len(selected) >= max_facts:
+                    break
+        if not progressed:
+            break
+
+    facts: list[dict] = []
+    for group_name, item in selected:
+        day = (item.published_at or item.fetched_at).strftime("%Y-%m-%d")
+        raw_text = full_texts.get(item.url)
+        if raw_text:
+            quote = _collapse_ws(raw_text)[:320]
+        else:
+            cleaned = _collapse_ws(clean_cycle_summary(item.summary))
+            quote = cleaned[:320] if cleaned else item.title
+        facts.append(
+            {
+                "event_date": day,
+                "article_date": day,
+                "actor": group_name,
+                "action": item.title,
+                "title": item.title,
+                "quote": quote,
+                "source_name": item.source_name,
+                "sources": [item.source_name] if item.source_name else [],
+                "url": item.url,
+                "kind": "fact",
+                "ladder": "",
+                "quantity": None,
+                "unit": None,
+            }
+        )
+
+    meta = {
+        "enabled": True,
+        "phase": phase_key,
+        "heading": heading,
+        "total": sum(group_counts.values()),
+        "matched_urls": len(matched_urls),
+        "selected_facts": len(facts),
+        "groups": group_counts,
+    }
+    return meta, facts, "\n".join(index_lines).rstrip()
+
+
 def _period(start: date, end: date) -> str:
     tail = f"{end.year}年{end.month}月{end.day}日" if end.year != start.year else f"{end.month}月{end.day}日"
     return f"{start.year}年{start.month}月{start.day}日至{tail}"
 
 
-def render_report(start, end, overview, prose, chapters, *, model, now, open_revisions=0) -> str:
+def render_report(start, end, overview, prose, chapters, *, model, now, open_revisions=0,
+                  election_section: str = "") -> str:
     stamp = now.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M")
     pending = f"本週另有 {open_revisions} 條修訂建議待決（見工作底稿）。" if open_revisions else ""
     L = [
@@ -185,15 +409,16 @@ def render_report(start, end, overview, prose, chapters, *, model, now, open_rev
         "",
         f"> 狀態：草稿，待分析員審核。生成於 {stamp} UTC；模型：{model or '未使用'}。"
         f"正文只使用系統已存資料，判斷所依據的報導列於各章注釋；逐條事實、證據階段與假設比較見同一資料夾的工作底稿 worksheet.md。{pending}",
-        "",
-        rp.render_overview(overview),
     ]
+    if election_section:
+        L += ["", election_section]
+    L += ["", rp.render_overview(overview)]
     for i, pid in enumerate(prog.PROGRAM_IDS, 1):
         L += ["", rp.render_chapter(i, prose[pid], chapters[pid].facts)]
     return "\n".join(L).rstrip() + "\n"
 
 
-def render(start, end, chapters, items, labels, *, model, now) -> str:
+def render(start, end, chapters, items, labels, *, model, now, election_index: str = "") -> str:
     """The analyst's worksheet (worksheet.md); its ⚠ notes are for checking and do not block approval."""
     L = [
         f"# {TITLE}・工作底稿 {start} 至 {end}",
@@ -215,6 +440,8 @@ def render(start, end, chapters, items, labels, *, model, now) -> str:
     L += [f"- [{'、'.join(i['programs'])}] {i['title']}（{i['source']}）{i['url']}" for i in items] or ["- 本週無同時屬於兩個以上課題的報導。"]
     for pid, d in chapters.items():
         L += ["", f"## {pid} {prog.program(pid)['name']}", "", _demote(d.markdown)]
+    if election_index:
+        L += ["", election_index]
     return "\n".join(L).rstrip() + "\n"
 
 

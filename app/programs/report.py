@@ -113,7 +113,7 @@ DESIGNATION_RE = re.compile(
 )
 STATUTE_RE = re.compile(
     r"(?:301|232|201|337|1260H)(?=[^\d，。；、]{0,3}(?:條款|条款|調查|调查|關稅|关税|配額|配额|方案|公聽會|公听会|程序|豁免|案|清單|清单))"
-    r"|第\s*\d+\s*條"
+    r"|第\s*\d+\s*(?:條|選[區区]|屆|届)"
 )
 
 
@@ -279,19 +279,92 @@ def _note(f: dict) -> str:
     return f"{_publisher(f)}{others}《{f.get('title') or ''}》，{when}。{f.get('url') or ''}"
 
 
-def render_chapter(index: int, ch: Chapter, facts: list[dict]) -> str:
-    cfg = prog.program(ch.program)
-    head = f"## {CHINESE_NUMERALS[index - 1]}、{cfg['name']}"
+ELECTION_CYCLE_QUESTIONS = {
+    "by_election": [
+        "本週各政黨（民進黨、國民黨、民眾黨）在立委補選提名規則、時程與整合上有哪些實質進展？",
+        "重點補選選區（如台中、高雄、彰化、雲林、嘉義、金門等）人選浮現、派系博弈與藍白競合格局如何變化？",
+        "補選布局如何牽動立法院席次結構與各黨中央權力集中？",
+    ],
+    "general_2028": [
+        "本週各政黨在2028總統初選、提名機制與潛在人選布局上有何實質進展？",
+        "2028立委選舉（區域與不分區）提名規則與藍白／綠營整合動向如何？",
+        "選戰前期布局如何影響黨內權力結構與朝野攻防？",
+    ],
+}
+
+
+def write_election_cycle_chapter(
+    client,
+    phase_key: str,
+    heading: str,
+    facts: list[dict],
+    group_counts: dict[str, int],
+    week: tuple[date, date],
+) -> Chapter:
+    ch = Chapter("ELECTION_CYCLE")
+    if not facts:
+        ch.error = "本週無有效事實"
+        return ch
+    if client is None:
+        ch.error = "未配置模型"
+        return ch
+    payload = {
+        "week": [week[0].isoformat(), week[1].isoformat()],
+        "questions": ELECTION_CYCLE_QUESTIONS.get(phase_key, []),
+        "worksheet": {"judgments": [], "group_distribution": group_counts},
+        "facts": [
+            {
+                "n": n,
+                "date": f.get("event_date"),
+                "actor": f.get("actor"),
+                "content": f.get("action"),
+                "quantity": f.get("quantity"),
+                "unit": f.get("unit"),
+                "nature": KIND_LABELS.get(f.get("kind") or "", "事實"),
+                "stage": "",
+                "quote": f.get("quote"),
+                "source": f.get("source_name"),
+                "outlets": len(f.get("sources") or ()) or 1,
+            }
+            for n, f in enumerate(facts, 1)
+        ],
+    }
+    system = CHAPTER_PROMPT.read_text(encoding="utf-8").format(program_name=f"專題週報：{heading}")
+    result = client.analyze(system, json.dumps(payload, ensure_ascii=False))
+    if result.get("status") != "success":
+        ch.error = str(result.get("error") or "error")
+        return ch
+    ch.title = _tidy(result.get("title"))
+    ch.lead = _tidy(result.get("lead"))
+    ch.watch = _tidy(result.get("watch"))
+    for raw in result.get("sections") or []:
+        if isinstance(raw, dict) and str(raw.get("body") or "").strip():
+            ch.sections.append(
+                Section(
+                    _tidy(raw.get("heading")).rstrip("。"),
+                    _tidy(raw["body"]),
+                    str(raw.get("confidence") or "").strip() or None,
+                )
+            )
+    if not ch.sections:
+        ch.error = "模型未給出分論點"
+        return ch
+    check_chapter(ch, facts, week)
+    return ch
+
+
+def _render_chapter_body(head: str, ch: Chapter, facts: list[dict], *, empty_note: str, error_hint: str) -> str:
     if ch.error:
-        reason = "本週未見相關新進展" if ch.error == "本週無有效事實" else f"本章正文未生成：{ch.error}"
-        return f"{head}\n\n（{reason}。研判要點與事實見工作底稿 worksheet.md。）"
+        if ch.error == "本週無有效事實":
+            return f"{head}\n\n（{empty_note}）"
+        return f"{head}\n\n（本章正文未生成：{ch.error}。{error_hint}）"
     # One note per article, numbered in reading order; several facts from the
     # same article share its note.
     order: dict[int, int] = {}
     note_of: dict[str, int] = {}
     first_fact: dict[int, int] = {}
-    for s in ch.sections:
-        for x in CITE_RE.findall(s.body):
+    for text_block in [ch.lead, *(s.body for s in ch.sections), ch.watch]:
+        for x in CITE_RE.findall(text_block or ""):
             n = int(x)
             if 1 <= n <= len(facts) and n not in order:
                 key = facts[n - 1].get("url") or f"fact:{n}"
@@ -313,7 +386,7 @@ def render_chapter(index: int, ch: Chapter, facts: list[dict]) -> str:
     if ch.title:
         L += [f"**{ch.title}**", ""]
     if ch.lead:
-        L += [ch.lead, ""]
+        L += [renumber(ch.lead), ""]
     if ch.notes:
         L += [f"⚠ 自動檢查：{'；'.join(ch.notes)}", ""]
     for i, s in enumerate(ch.sections, 1):
@@ -323,11 +396,34 @@ def render_chapter(index: int, ch: Chapter, facts: list[dict]) -> str:
             L.append(f"⚠ 自動檢查：{'；'.join(s.notes)}")
         L.append("")
     if ch.watch:
-        L += [f"**走勢預判：**{ch.watch}", ""]
+        L += [f"**走勢預判：**{renumber(ch.watch)}", ""]
     if first_fact:
         L += ["注釋："]
         L += [f"〔{k}〕{_note(facts[n - 1])}" for k, n in sorted(first_fact.items())]
     return "\n".join(L).rstrip()
+
+
+def render_chapter(index: int, ch: Chapter, facts: list[dict]) -> str:
+    cfg = prog.program(ch.program)
+    head = f"## {CHINESE_NUMERALS[index - 1]}、{cfg['name']}"
+    return _render_chapter_body(
+        head,
+        ch,
+        facts,
+        empty_note="本週未見相關新進展。研判要點與事實見工作底稿 worksheet.md。",
+        error_hint="研判要點與事實見工作底稿 worksheet.md。",
+    )
+
+
+def render_election_cycle_chapter(heading: str, ch: Chapter, facts: list[dict]) -> str:
+    head = f"## 專題週報：{heading}"
+    return _render_chapter_body(
+        head,
+        ch,
+        facts,
+        empty_note="本週未見相關新進展。",
+        error_hint="相關報導索引見工作底稿 worksheet.md。",
+    )
 
 
 # ── overview ──────────────────────────────────────────────────────────

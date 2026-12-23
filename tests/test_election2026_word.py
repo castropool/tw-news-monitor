@@ -15,7 +15,7 @@ from app.word_digest import build_word_digest
 from app.election2026.config import load_election_config, load_entities
 
 NOW = datetime(2026, 9, 4, 9, 0)
-CONFIG = load_election_config()
+CONFIG = {**load_election_config(), "enabled": True}
 ENTITIES = load_entities()
 
 

@@ -20,6 +20,7 @@ from .summarizer import clean_summary_text
 from .time_utils import TAIPEI, format_article_publish_time
 from .election2026.classifier import classify_article as classify_election_article
 from .election2026.models import ElectionAnnotation
+from .election_cycle import group_cycle_articles, resolve_active_phase
 from .special_topics import is_dedicated_topic_article
 from .special_topics.render import special_topic_line
 
@@ -60,6 +61,7 @@ def build_word_digest(
     election_config: dict | None = None,
     election_entities: dict | None = None,
     election_annotations: dict[str, ElectionAnnotation] | None = None,
+    election_cycle_config: dict | None = None,
     military_topic_urls: set[str] | None = None,
     military_event_config: dict | None = None,
     social_items: list[dict] | None = None,
@@ -142,6 +144,14 @@ def build_word_digest(
             if _is_election_article(a, election_config, election_entities, election_annotations)
         ]
         election_urls = {a.url for a in election_articles}
+
+    # 选举周期专题板块（2027-04-01 前为「立委补选」，起自动切换为「2028总统、立委选举」）
+    cycle_phase_key, cycle_phase_cfg = resolve_active_phase(election_cycle_config, generated_at)
+    cycle_groups: list[tuple[str, list[Article]]] = []
+    if cycle_phase_key and cycle_phase_cfg:
+        cycle_candidates = [a for a in election_candidate_articles if a.url not in election_urls]
+        cycle_groups, cycle_urls = group_cycle_articles(cycle_candidates, cycle_phase_key, cycle_phase_cfg)
+        election_urls |= cycle_urls
 
     if event_rules is not None:
         try:
@@ -371,6 +381,23 @@ def build_word_digest(
                     importance_results, prefix_note="",
                     importance_by_url=importance_by_url,
                 )
+
+    show_empty_cycle = bool(election_cycle_config and election_cycle_config.get("always_show", False))
+    if cycle_phase_cfg and (cycle_groups or show_empty_cycle):
+        heading_num += 1
+        doc.add_heading(f"{_primary_num(heading_num)}、{cycle_phase_cfg['heading']}", level=1)
+        if cycle_groups:
+            for sub_idx, (group_title, group_articles) in enumerate(cycle_groups, 1):
+                doc.add_heading(f"{_subsection_num(sub_idx)}{group_title}", level=2)
+                for idx, article in enumerate(group_articles, 1):
+                    _render_media_item(
+                        doc, article, idx, catch_up_urls,
+                        importance_results, prefix_note="",
+                        importance_by_url=importance_by_url,
+                    )
+        else:
+            empty_text = str(election_cycle_config.get("empty_text") or "本期暂无。")
+            doc.add_paragraph(empty_text)
 
     if military_articles or military_events:
         heading_num += 1

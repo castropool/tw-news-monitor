@@ -2,8 +2,6 @@
 
 For one day (default: yesterday, Taipei) across all programs:
 
-- ``pla_anomaly``: P4 aircraft or crossing counts flagged spike/lull against
-  the 90-day baseline;
 - ``ladder_formal``: facts that reached a formal decision or higher on the
   evidence ladder (decision, resources, implementation, effect);
 - ``cross_program``: articles tagged to two or more programs (the design's
@@ -11,7 +9,7 @@ For one day (default: yesterday, Taipei) across all programs:
 - ``revision_open``: open revision suggestions on any program's latest draft.
 
 Which classes count as alerts is set by ``DAILY_ALERT_CLASSES`` (default
-``pla_anomaly,ladder_formal``); everything else is listed in the digest.
+``ladder_formal``); everything else is listed in the digest.
 Output is a local Markdown file under ``ASSESSMENT_ROOT``/daily; nothing is
 sent anywhere, because the audience and alert cadence are still open
 decisions in the design doc.
@@ -32,29 +30,21 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 from .. import programs as prog
-from ..military import pla_baseline as pb
 from ..pilot import claims as cl
 from ..pilot.weekly import assessment_dir
 from . import tagging
 
 FORMAL_STAGES = ("decision", "resources", "implementation", "effect")
-ALL_CLASSES = ("pla_anomaly", "ladder_formal", "cross_program", "revision_open")
+ALL_CLASSES = ("ladder_formal", "cross_program", "revision_open")
 
 
 def alert_classes() -> set[str]:
-    raw = os.getenv("DAILY_ALERT_CLASSES", "pla_anomaly,ladder_formal")
+    raw = os.getenv("DAILY_ALERT_CLASSES", "ladder_formal")
     return {c.strip() for c in raw.split(",") if c.strip() in ALL_CLASSES}
 
 
 def collect(conn: sqlite3.Connection, day: date) -> list[dict]:
     items: list[dict] = []
-    series = pb.load_series(conn)
-    for metric in ("aircraft", "aircraft_crossed"):
-        r = pb.read_day(series, metric, day)
-        if r.flag:
-            kind = "異常偏高" if r.flag == "spike" else "異常偏低"
-            items.append({"class": "pla_anomaly", "programs": ["P4"],
-                          "text": f"{pb.LABELS[metric]} {r.value}（z={r.z:+.1f}，前90日日均 {r.baseline.mean:.1f}），{kind}"})
     facts = cl.claims_between(conn, day, day, program=None)
     labels = prog.load()["ladder_labels"]
     for f in facts:
@@ -88,7 +78,6 @@ def collect(conn: sqlite3.Connection, day: date) -> list[dict]:
 
 
 SECTION_TITLES = {
-    "pla_anomaly": "共軍活動異常",
     "ladder_formal": "達到正式決定以上的事實",
     "cross_program": "跨計畫事件",
     "revision_open": "待決修訂建議",

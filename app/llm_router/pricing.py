@@ -28,6 +28,54 @@ MODEL_PRICING: dict[str, dict] = {
 }
 
 
+# Google AI Studio (Gemini) 标准付费价（$/1M tokens，思考 tokens 按输出计费）。
+# 独立存放，保持 MODEL_PRICING 中的 _DEFAREST 上界不变。
+GEMINI_MODEL_PRICING: dict[str, dict] = {
+    "gemini/gemini-helium": {
+        "input_per_m": 1.50,
+        "output_per_m": 7.50,
+        "input_peak_per_m": 1.50,
+        "output_peak_per_m": 7.50,
+        "cache_read_per_m": 0.075,
+    },
+    "gemini/gemini-4-hydrogen": {
+        "input_per_m": 1.50,
+        "output_per_m": 7.50,
+        "input_peak_per_m": 1.50,
+        "output_peak_per_m": 7.50,
+        "cache_read_per_m": 0.075,
+    },
+    "gemini/gemini-4-neon": {
+        "input_per_m": 3.00,
+        "output_per_m": 15.00,
+        "input_peak_per_m": 3.00,
+        "output_peak_per_m": 15.00,
+        "cache_read_per_m": 0.15,
+    },
+    "gemini/gemini-2.5-flash-lite": {
+        "input_per_m": 0.10,
+        "output_per_m": 0.40,
+        "input_peak_per_m": 0.10,
+        "output_peak_per_m": 0.40,
+        "cache_read_per_m": 0.01,
+    },
+    "gemini/gemini-2.5-flash": {
+        "input_per_m": 0.30,
+        "output_per_m": 2.50,
+        "input_peak_per_m": 0.30,
+        "output_peak_per_m": 2.50,
+        "cache_read_per_m": 0.03,
+    },
+    "gemini/gemini-3-flash-preview": {
+        "input_per_m": 0.50,
+        "output_per_m": 3.00,
+        "input_peak_per_m": 0.50,
+        "output_peak_per_m": 3.00,
+        "cache_read_per_m": 0.05,
+    },
+}
+
+
 @dataclass
 class CostBreakdown:
     model: str
@@ -73,8 +121,10 @@ def estimate_cost(
 
 
 def normalize_model_id(model: str) -> str:
-    """接受短名（flash/pro/deepseek-v4-flash）或完整 id（deepseek/deepseek-v4-flash）。"""
+    """接受短名（flash/pro/helium/neon）或完整 id（deepseek/... / gemini/...）。"""
     model = model.strip()
+    if model.startswith("models/"):
+        model = model[len("models/"):]
     if "/" in model:
         return model
     aliases = {
@@ -86,5 +136,20 @@ def normalize_model_id(model: str) -> str:
         "deepseek-v4-flash": "deepseek/deepseek-v4-flash",
         "v4-pro": "deepseek/deepseek-v4-pro",
         "v4-flash": "deepseek/deepseek-v4-flash",
+        "helium": "gemini/gemini-helium",
+        "neon": "gemini/gemini-4-neon",
+        "gemini-helium": "gemini/gemini-helium",
+        "gemini-4-helium": "gemini/gemini-helium",
+        "gemini-4-hydrogen": "gemini/gemini-4-hydrogen",
+        "gemini-4-neon": "gemini/gemini-4-neon",
+        "gemini-2.5-flash-lite": "gemini/gemini-2.5-flash-lite",
+        "gemini-2.5-flash": "gemini/gemini-2.5-flash",
+        "gemini-3-flash-preview": "gemini/gemini-3-flash-preview",
     }
     return aliases.get(model, model)
+
+
+def get_model_pricing(model: str) -> dict | None:
+    """查找模型定价表（先 DeepSeek/Command Code，再 Gemini）。"""
+    key = normalize_model_id(model or "")
+    return MODEL_PRICING.get(key) or GEMINI_MODEL_PRICING.get(key)

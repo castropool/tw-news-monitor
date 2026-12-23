@@ -1,7 +1,6 @@
-"""Weekly assessment drafts for programs P1, P2, P3, P5 and P6.
+"""Weekly assessment drafts for research programs P1–P6.
 
-P4 has its own draft (``app/pilot/weekly.py``) built on the MND daily
-series.  The other programs have no such series, so their drafts rest on:
+Each draft rests on:
 
 1. **Evidence ladder per question**: how far this week's facts climbed
    (rhetoric → commitment → formal decision → resources → implementation →
@@ -291,7 +290,7 @@ def build_draft(conn: sqlite3.Connection, program: str, week_ending: date, *, cl
 
     tally = tally_matrix(matrix, hyps) if matrix else {}
     state = {
-        "tally": tally, "aircraft_ratio": None,
+        "tally": tally,
         "judgments": [{"text": j.text, "citations": j.citations, "uses_data": j.uses_data,
                        "confidence": j.confidence} for j in judgments],
         "fact_claim_ids": [f["id"] for f in facts],

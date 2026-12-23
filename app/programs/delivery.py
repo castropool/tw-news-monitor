@@ -156,12 +156,9 @@ def auto_draft(conn: sqlite3.Connection, now: datetime) -> list[str]:
     for pid in weekly_programs():
         if pw.read_meta(week_end, pid) is not None:
             continue
-        if pid == "P4":
-            draft = pw.build_draft(conn, week_end, now=now)
-        else:
-            from . import weekly as gw
+        from . import weekly as gw
 
-            draft = gw.build_draft(conn, pid, week_end, now=now)
+        draft = gw.build_draft(conn, pid, week_end, now=now)
         pw.write_draft(draft, week_end, now=now)
         done.append(pid)
     return done
@@ -184,7 +181,7 @@ def approved_assessments() -> list[tuple[str, date, str]]:
 
 def _without_status(text: str) -> str:
     """The status line (and an event report's suddenness verdict) is for the analyst, not the readers."""
-    body = "\n".join(line for line in text.splitlines() if not line.startswith(("> 狀態：", "> 突發判定：")))
+    body = "\n".join(line for line in text.splitlines() if not line.startswith(("> 狀態：", "> 突發判定：", "> 状态：", "> 突发判定：")))
     return re.sub(r"\n{3,}", "\n\n", body).strip()
 
 
@@ -193,12 +190,13 @@ def event_message(text: str) -> str:
 
 
 def weekly_message(pid: str, week_end: date, text: str) -> str:
+    mention = '\n<at user_id="all">所有人</at>' if _flag("WEEKLY_FEISHU_AT_ALL") else ""
     if pid == "ALL":
         from .combined import TITLE
 
-        return f"{HEADER}{TITLE}（已經分析員核准）截至 {week_end}\n\n{_without_status(text)}"
+        return f"{HEADER}{TITLE}（已經分析員核准）截至 {week_end}{mention}\n\n{_without_status(text)}"
     name = prog.program(pid)["name"]
-    return f"{HEADER}{pid} {name} 週報（已經分析員核准）截至 {week_end}\n\n{text}"
+    return f"{HEADER}{pid} {name} 週報（已經分析員核准）截至 {week_end}{mention}\n\n{text}"
 
 
 # ── daily digest and alerts ───────────────────────────────────────────

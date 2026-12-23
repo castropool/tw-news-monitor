@@ -7,8 +7,6 @@ assessment before it.  Suggestions are raised on fixed, explainable rules:
    不支持) changed sign, or moved by 2 or more.
 2. ``evidence_withdrawn``: a key judgment in the approved assessment cited a
    fact that has since been rejected by the analyst or found invalid.
-3. ``activity_regime``: weekly aircraft activity moved across the
-   above-normal (>= 1.3x baseline) / normal / below-normal (<= 0.8x) bands.
 
 Every suggestion states its reason and starts ``open``; the analyst accepts
 or dismisses it with a note.  The draft cannot be approved while any
@@ -25,11 +23,6 @@ from pathlib import Path
 def _net(tally: dict) -> int:
     return int(tally.get("支持", 0)) - int(tally.get("不支持", 0))
 
-
-def regime(ratio: float | None) -> str | None:
-    if ratio is None:
-        return None
-    return "偏高" if ratio >= 1.3 else "偏低" if ratio <= 0.8 else "正常"
 
 
 def previous_approved(root: Path, week_start: str) -> dict | None:
@@ -59,7 +52,7 @@ def claim_states(conn: sqlite3.Connection, ids: list[int]) -> dict[int, tuple[in
 
 
 def suggest(conn: sqlite3.Connection, previous: dict | None, current: dict) -> list[dict]:
-    """``current`` holds ``tally`` (hypothesis -> counts) and ``aircraft_ratio``."""
+    """``current`` holds ``tally`` (hypothesis -> counts)."""
     if not previous:
         return []
     out: list[dict] = []
@@ -93,13 +86,6 @@ def suggest(conn: sqlite3.Connection, previous: dict | None, current: dict) -> l
                 "text": f"{since}第 {j_index} 條要點所引事實 {withdrawn} 已被駁回或失效：「{j.get('text', '')[:60]}」。建議修訂或撤回該要點。",
             })
 
-    before, after = regime(previous.get("aircraft_ratio")), regime(current.get("aircraft_ratio"))
-    if before and after and before != after:
-        out.append({
-            "kind": "activity_regime",
-            "text": (f"共機活動由「{before}」（{previous['aircraft_ratio']:.2f}× 基線）轉為「{after}」"
-                     f"（{current['aircraft_ratio']:.2f}×）。建議檢查上次對活動水準的描述是否需要更新。"),
-        })
     for i, s in enumerate(out, 1):
         s.update(id=i, status="open", decided_by=None, note=None)
     return out

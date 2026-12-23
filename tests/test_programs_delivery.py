@@ -7,7 +7,7 @@ import pytest
 from app.notifier import RecordingNotifier
 from app.pilot import weekly as pw
 from app.programs import delivery as dl
-from tests import test_programs_daily_backtest as base  # db fixture: PLA spike on 2026-11-13, P3 decision fact
+from tests import test_programs_daily_backtest as base  # db fixture: P3 decision fact on 2026-11-13
 
 db = base.db
 DAY = base.DAY  # 2026-11-13 (Friday)
@@ -34,10 +34,10 @@ def test_alerts_sent_immediately_and_only_once(db, delivering):
     rec = RecordingNotifier()
     now = at_taipei(DAY, 7)  # before the digest hour: alerts only
     out = dl.run(db, now=now, notifier=rec)
-    assert len(out["sent"]) == 2 and all(k.startswith("alert:") for k in out["sent"])
-    assert any("共機架次 60" in m for m in rec.messages) and any("正式決定" in m for m in rec.messages)
+    assert len(out["sent"]) == 1 and all(k.startswith("alert:") for k in out["sent"])
+    assert any("正式決定" in m for m in rec.messages)
     assert dl.run(db, now=now, notifier=rec)["sent"] == []
-    assert len(rec.messages) == 2
+    assert len(rec.messages) == 1
 
 
 def test_daily_digest_after_the_hour_once(db, delivering):
@@ -55,7 +55,7 @@ def test_disable_feishu_send_holds_messages_back(db, delivering, monkeypatch):
     rec = RecordingNotifier()
     assert dl.run(db, now=at_taipei(DAY, 7), notifier=rec)["sent"] == [] and rec.messages == []
     monkeypatch.delenv("DISABLE_FEISHU_SEND")
-    assert len(dl.run(db, now=at_taipei(DAY, 7), notifier=rec)["sent"]) == 2
+    assert len(dl.run(db, now=at_taipei(DAY, 7), notifier=rec)["sent"]) == 1
 
 
 def test_failed_send_is_retried_next_run(db, delivering):
@@ -64,7 +64,7 @@ def test_failed_send_is_retried_next_run(db, delivering):
             return False
 
     assert dl.run(db, now=at_taipei(DAY, 7), notifier=Broken())["sent"] == []
-    assert len(dl.run(db, now=at_taipei(DAY, 7), notifier=RecordingNotifier())["sent"]) == 2
+    assert len(dl.run(db, now=at_taipei(DAY, 7), notifier=RecordingNotifier())["sent"]) == 1
 
 
 def test_sunday_auto_draft_and_only_approved_weeks_are_sent(db, delivering, monkeypatch):
@@ -108,7 +108,7 @@ def test_program_notifier_has_its_own_pause_switch(db, delivering, monkeypatch):
     monkeypatch.setenv("DISABLE_FEISHU_SEND", "1")  # news digest stays off on this server
     monkeypatch.setenv("PROGRAM_NOTIFIER", "feishu")
     rec = RecordingNotifier()
-    assert len(dl.run(db, now=at_taipei(DAY, 7), notifier=rec)["sent"]) == 2
+    assert len(dl.run(db, now=at_taipei(DAY, 7), notifier=rec)["sent"]) == 1
     monkeypatch.setenv("PROGRAM_DISABLE_SEND", "1")
     assert dl.sending_paused() is True
 
@@ -191,3 +191,25 @@ def test_preview_sends_nothing_and_skip_prevents_backfill(db, monkeypatch, tmp_p
     dl.ensure_table(db.conn)
     db.conn.execute("INSERT INTO program_deliveries VALUES (?, 'skipped', 'x')", (key,))
     assert dl.pending(db.conn, at_taipei(DAY, 10)) == []
+
+
+def test_weekly_message_at_all_only_on_first_chunk(monkeypatch):
+    from app.notifier import FeishuNotifier
+
+    body = "\n".join(f"第{i}行分析內容測試" * 10 for i in range(60))
+    monkeypatch.delenv("WEEKLY_FEISHU_AT_ALL", raising=False)
+    plain = dl.weekly_message("ALL", DAY, body)
+    assert '<at user_id="all">' not in plain
+
+    monkeypatch.setenv("WEEKLY_FEISHU_AT_ALL", "true")
+    msg = dl.weekly_message("ALL", DAY, body)
+    lines = msg.splitlines()
+    assert lines[1] == '<at user_id="all">所有人</at>'
+
+    sent = []
+    notifier = FeishuNotifier(app_id="a", app_secret="s", chat_id="c")
+    monkeypatch.setattr(notifier, "send", lambda text: (sent.append(text), True)[1])
+    assert notifier.send_long(msg) is True
+    assert len(sent) >= 2
+    assert '<at user_id="all">所有人</at>' in sent[0]
+    assert all('<at user_id="all">' not in chunk for chunk in sent[1:])

@@ -13,7 +13,7 @@ from app.election2026.config import (
 from app.election2026.classifier import classify_article, classify_articles
 from app.election2026.entity_loader import build_entity_index
 
-CONFIG = load_election_config()
+CONFIG = {**load_election_config(), "enabled": True}
 ENTITIES = load_entities()
 
 

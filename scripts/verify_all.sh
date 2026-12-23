@@ -52,19 +52,6 @@ sql() { "$PY" "$SQLQ" "$@"; }
 
 { echo "# Verification run $STAMP"; echo; echo "- commit: $(git rev-parse --short HEAD)"; echo "- python: $PY"; } >> "$REPORT"
 
-section "B. PLA data"
-run "B1 reparse stored" "$PY" -m app.military.pla_activity --reparse-stored
-run "B2 table stats (rows, crossed NULL, balloons set, first, last)" "$PY" "$SQLQ" \
-  "SELECT COUNT(*), SUM(aircraft_crossed IS NULL), SUM(balloons IS NOT NULL), MIN(report_date), MAX(report_date) FROM pla_activity_daily"
-RANDOM_DATES=$(sql "SELECT report_date FROM (SELECT report_date FROM pla_activity_daily WHERE report_date < '2025-01-01' ORDER BY random() LIMIT 2) UNION ALL SELECT report_date FROM (SELECT report_date FROM pla_activity_daily WHERE report_date >= '2025-01-01' AND report_date NOT IN ('2026-01-15','2025-10-26','2025-02-20','2025-12-10','2026-07-18') ORDER BY random() LIMIT 3)" | tr '\n' ' ')
-run "B3 report text and parse for 10 dates" "$PY" -m app.military.pla_activity --text \
-  2026-01-15 2025-10-26 2025-02-20 2025-12-10 2026-07-18 $RANDOM_DATES
-run "B4 unparsed pages (3 samples)" "$PY" -m app.military.pla_activity --unparsed 3
-run "B5 baseline" "$PY" -m app.military.pla_baseline
-run "B6 backtest 2024-05-01..2025-06-30" "$PY" -m app.military.pla_backtest --since 2024-05-01 --until 2025-06-30
-run "B7 counts around labelled incidents" "$PY" "$SQLQ" \
-  "SELECT report_date, aircraft, aircraft_crossed, vessels, official_ships FROM pla_activity_daily WHERE report_date BETWEEN '2024-05-21' AND '2024-05-26' OR report_date BETWEEN '2024-10-12' AND '2024-10-16' OR report_date BETWEEN '2025-03-30' AND '2025-04-04' ORDER BY report_date"
-
 section "C. Program tagging"
 run "C1 tag last 14 days" "$PY" -m app.programs.tagging --days 14
 for P in P1 P2 P3 P5 P6; do
@@ -120,7 +107,7 @@ fi
 {
   echo "### G4 feature switches in .env"
   echo
-  for flag in PLA_ACTIVITY_ENABLED PROGRAMS_TAGGING_ENABLED PILOT_EXTRACTION_ENABLED WEEKLY_AUTO_DRAFT PROGRAM_DELIVERY_ENABLED PROGRAM_NOTIFIER; do
+  for flag in PROGRAMS_TAGGING_ENABLED PILOT_EXTRACTION_ENABLED WEEKLY_AUTO_DRAFT PROGRAM_DELIVERY_ENABLED PROGRAM_NOTIFIER; do
     if grep -q "^${flag}=" .env 2>/dev/null; then echo "- $flag: set"; else echo "- $flag: not set"; fi
   done
 } >> "$REPORT"

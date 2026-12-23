@@ -232,7 +232,7 @@ def test_topic_ingest_happens_before_freshness(tmp_path):
             [{"id": "s", "name": "测试", "type": "stub", "category": "politics", "url": "https://example.test"}],
             db,
             collector_map={"stub": Collector},
-            election_config=load_election_config(),
+            election_config={**load_election_config(), "enabled": True},
             election_entities=load_entities(),
         )
         assert len(result.inserted_articles) == 2
@@ -253,7 +253,7 @@ def test_topic_backfill_is_idempotent_and_dry_run_is_read_only(tmp_path):
         article("https://example.test/m", "军武新闻", source_id="mna_military", category="military"),
     ])
     db.close()
-    cfg = load_election_config()
+    cfg = {**load_election_config(), "enabled": True}
     entities = load_entities()
     sources = {"mna_military": {"topic": "military", "military_source_type": "official_military"}}
 
@@ -665,7 +665,7 @@ def test_topic_backfill_dry_run_old_schema_copy(tmp_path):
             result = backfill_topics(
                 db,
                 sources={},
-                election_config=load_election_config(),
+                election_config={**load_election_config(), "enabled": True},
                 election_entities=load_entities(),
                 batch_size=1,
             )

@@ -46,14 +46,16 @@ class Writer:
     def analyze(self, system, user):
         self.calls.append(json.loads(user))
         out = {"status": "success", "type": "taiwan_allied_security",
-               "title": "美方批准對台防空飛彈軍售，進入國會審查",
-               "summary": "美國國務院批准約20億美元對台軍售〔1〕。",
-               "change": "美國國務院批准對台出售防空飛彈，總額約20億美元〔1〕。國防部表示感謝〔2〕。",
-               "background": "此前美方曾宣布出售F-16V戰機〔3〕。",
-               "impact": "對台防空能力有直接補強。",
-               "basis": "依軍售程序，國會有30個日曆日審查期。",
-               "next": "下一步是正式要約與簽約，日期待公告。",
-               "timeline": [{"date": "11月30日", "kind": "發佈", "text": "國務院批准軍售", "refs": [1]}]}
+               "title": "美批准20亿美元对台军售推高台海对抗与干涉风险",
+               "summary": "美国国务院批准约20亿美元对台军售，严重危害台海和平稳定。",
+               "tw_agency": "国防部",
+               "overview_heading": "美突击批准20亿美元导弹军售并直闯国会审查",
+               "impact_heading": "美台军事勾连踩踏红线，显著推高台海冲突风险",
+               "assessment_heading": "赖清德政府（国防部）评估考量：借军售稳盘却忧交付拖延",
+               "overview": "（一）20亿美元防空导弹案本周正式闯关国会\n美国国务院本周批准对台出售「防空导弹」，总额约20亿美元〔1〕。此前美方曾宣布出售F-16V战机。",
+               "mainland_impact": "（一）武装台湾直接冲撞一个中国原则底线\n美方对台军售严重违反一个中国原则，加剧台海紧张局势。",
+               "lai_gov_assessment": "以下为基于公开事实的研判推演。\n（一）台防务部门押注国会快审却受制交付瓶颈\n台防务部门认为需加快国会审查与预算衔接，以降低交付延宕风险。",
+               "timeline": [{"date": "11月30日", "kind": "发布", "text": "国务院批准军售", "refs": [1]}]}
         out.update(self.over)
         return out
 
@@ -144,33 +146,44 @@ def test_report_renders_parts_timeline_and_notes(db, monkeypatch):
     res = _write_one(db, Writer())
     assert res["status"] == "draft" and res["flagged"] == 0
     text = (er.Path(res["folder"]) / "draft.md").read_text(encoding="utf-8")
-    for heading in ("## 一、事件經過", "## 二、來龍去脈", "## 三、各方反應與直接影響", "## 四、研判依據", "## 五、後續節點與待核事項",
-                    "## 時間記錄", "注釋："):
+    lead = "美国国务院批准约20亿美元对台军售，严重危害台海和平稳定。"
+    assert lead in text
+    assert text.index(lead) < text.index("## 一、美突击批准20亿美元导弹军售并直闯国会审查")
+    assert "事件要点：" not in text
+    for heading in (
+        "## 一、美突击批准20亿美元导弹军售并直闯国会审查",
+        "## 二、美台军事勾连踩踏红线，显著推高台海冲突风险",
+        "## 三、赖清德政府（国防部）评估考量：借军售稳盘却忧交付拖延",
+    ):
         assert heading in text
-    assert "> 狀態：草稿" in text and "11 臺美及區域安全" in text
-    assert "> 突發判定：未經預告的決定或宣布：美方事前未預告即宣布對台軍售；首報前14天內" in text
-    assert "〔1〕中央社《美國國務院宣布對台軍售 涉及防空飛彈》" in text
+    for forbidden in ("〔1〕", "参考来源", "时间记录", "注釋", "「", "」", "以下为基于公开事实的研判推演"):
+        assert forbidden not in text
+    assert "“防空导弹”" in text
+    assert "本周" in text and "本週" not in text
+    assert "> 状态：草稿" in text and "11 台美及区域安全" in text
+    assert "> 突发判定：未經預告的決定或宣布：美方事前未預告即宣布對台軍售；首報前14天內" in text
     assert "⚠" not in text
-    assert "字數提示" in text                                 # the fake report is far below 900 characters
+    assert "字数提示" in text
 
 
 def test_checks_flag_unsupported_numbers_missing_citations_and_jargon(db, monkeypatch):
     background(monkeypatch, db)
-    w = Writer(change="美方批准軍售，總額約45億美元〔1〕。", background="此事源於長期政策〔9〕。",
-               impact="依 P3-Q2 判斷影響有限。", timeline=[{"date": "12月9日", "kind": "發生", "text": "簽約", "refs": [1]}])
+    w = Writer(overview="美方批准军售，总额约45亿美元〔1〕。此事源于长期政策〔9〕。",
+               mainland_impact="依 P3-Q2 判断影响有限。",
+               timeline=[{"date": "12月17日", "kind": "发生", "text": "签约", "refs": [1]}])
     res = _write_one(db, w)
     text = (er.Path(res["folder"]) / "draft.md").read_text(encoding="utf-8")
-    assert "數字未見於所引材料：45" in text
-    assert "引用了不存在的材料：〔9〕" in text and "〔?9〕" in text
-    assert "內部術語：P3-Q2" in text
-    assert "時間記錄「12月9日」的數字未見於所引材料：9" in text
+    assert "数字未见于材料：45" in text
+    assert "〔9〕" not in text
+    assert "内部术语：P3-Q2" in text
+    assert "时间记录「12月17日」的数字未见于所引材料：17" in text
     with pytest.raises(RuntimeError):
         er.decide(db.conn, res["event_id"], "approved", "analyst")
 
 
 def test_numbers_from_the_type_guidance_are_allowed(db, monkeypatch):
     background(monkeypatch, db)
-    res = _write_one(db, Writer(next="國會收到正式通知後有30個日曆日的審查期，簽約日期待公告。"))
+    res = _write_one(db, Writer(lai_gov_assessment="国会收到正式通知后有30个日历日的审查期，签约日期待公告。"))
     assert res["flagged"] == 0
 
 
@@ -203,7 +216,7 @@ def test_approval_and_delivery_only_when_event_kind_is_on(db, monkeypatch):
     out = dl.run(db, now=T0 + timedelta(hours=2), notifier=rec)
     assert out["sent"] == [f"event:{res['event_id']}"]
     msg = rec.messages[0]
-    assert msg.startswith("【台海戰略研判】事件報告（已經分析員核准）") and "狀態" not in msg and "突發判定" not in msg and "事件經過" in msg
+    assert msg.startswith("【台海戰略研判】事件報告（已經分析員核准）") and "状态：" not in msg and "突发判定：" not in msg and "赖清德政府（国防部）评估考量" in msg
     assert dl.run(db, now=T0 + timedelta(hours=3), notifier=rec)["sent"] == []
 
 
@@ -235,7 +248,7 @@ def test_previous_reports_feed_the_next_node(db, monkeypatch):
     w = Writer()
     _write_one(db, w, now=later + timedelta(minutes=70))
     prev = w.calls[-1]["previous_reports"]
-    assert prev and prev[0]["title"] == "美方批准對台防空飛彈軍售，進入國會審查"
+    assert prev and prev[0]["title"] == "美批准20亿美元对台军售推高台海对抗与干涉风险"
 
 
 # ── suddenness (2026-12-03: a report needs a sudden event, judged by the model, not by words or outlet counts) ──
@@ -448,3 +461,112 @@ def test_scan_can_look_back_further_than_the_window(tmp_path, capsys):
     assert er.main(["scan", "--hours", "720", "--db", str(path)]) == 0
     out = capsys.readouterr().out
     assert "突發字眼：拖斷、押回" in out and "1 article(s) in the last 720h" in out
+
+
+def test_config_has_11_non_local_election_types_with_tw_agency():
+    cfg = er.load_config()
+    types = cfg["types"]
+    codes = {t["code"] for t in types.values()}
+    assert codes == {"05", "06", "07", "08", "10", "11", "12", "13", "14", "15", "16"}
+    for tid, t in types.items():
+        agency = t.get("tw_agency") or {}
+        assert agency.get("primary"), f"missing tw_agency.primary for {tid}"
+
+
+def test_event_report_docx_enforces_gb_fonts_and_sizes(db, monkeypatch):
+    from docx import Document
+    from docx.oxml.ns import qn
+
+    background(monkeypatch, db)
+    res = _write_one(
+        db,
+        Writer(
+            overview="（一）核心事实\n美国国务院批准约20亿美元防空导弹军售，F-16V交付仍滞后〔1〕。",
+            mainland_impact="（一）对一个中国原则的冲击\n美台军事勾连持续升温，危害台海和平稳定〔1〕。",
+            lai_gov_assessment="（一）风险与掣肘。台防务部门关注预算审议与交付排程，需应对立法院阻力。",
+        ),
+    )
+    folder = er.Path(res["folder"])
+    meta = json.loads((folder / "meta.json").read_text(encoding="utf-8"))
+    docx_path = folder / meta["docx_file"]
+    assert docx_path.exists() and docx_path.suffix == ".docx"
+
+    doc = Document(str(docx_path))
+
+    def run_spec(run):
+        rpr = run._r.find(qn("w:rPr"))
+        rfonts = rpr.find(qn("w:rFonts"))
+        sz = rpr.find(qn("w:sz"))
+        return (
+            rfonts.get(qn("w:eastAsia")),
+            rfonts.get(qn("w:ascii")),
+            rfonts.get(qn("w:hAnsi")),
+            sz.get(qn("w:val")),
+        )
+
+    # Title: 方正小标宋简体 二号 (22pt = 44 half-pts)
+    assert run_spec(doc.paragraphs[0].runs[0]) == ("方正小标宋简体", "Times New Roman", "Times New Roman", "44")
+
+    # Opening lead directly after title (no standalone date line, no prefix)
+    lead_para = doc.paragraphs[1]
+    assert lead_para.text == "美国国务院批准约20亿美元对台军售，严重危害台海和平稳定。"
+    assert "年" not in lead_para.text and "事件要点：" not in lead_para.text
+    assert run_spec(lead_para.runs[0]) == ("仿宋_GB2312", "Times New Roman", "Times New Roman", "32")
+
+    # H1: 黑体 三号 (16pt = 32 half-pts)
+    assert doc.paragraphs[2].text.startswith("一、")
+    h1_para = next(p for p in doc.paragraphs if p.text.startswith("一、美突击批准20亿美元导弹军售并直闯国会审查"))
+    assert run_spec(h1_para.runs[0]) == ("黑体", "Times New Roman", "Times New Roman", "32")
+    full_docx_text = "\n".join(p.text for p in doc.paragraphs)
+    for forbidden in ("〔1〕", "参考来源", "时间记录", "「", "」", "以下为基于公开事实的研判推演"):
+        assert forbidden not in full_docx_text
+
+    # Standalone H2: 楷体_GB2312 三号
+    h2_para = next(p for p in doc.paragraphs if p.text == "（一）核心事实")
+    assert run_spec(h2_para.runs[0]) == ("楷体_GB2312", "Times New Roman", "Times New Roman", "32")
+
+    # Inline H2 + Body: heading 楷体_GB2312 三号, body 仿宋_GB2312 三号 + Times New Roman
+    inline_para = next(p for p in doc.paragraphs if p.text.startswith("（一）风险与掣肘。"))
+    assert run_spec(inline_para.runs[0]) == ("楷体_GB2312", "Times New Roman", "Times New Roman", "32")
+    assert run_spec(inline_para.runs[1]) == ("仿宋_GB2312", "Times New Roman", "Times New Roman", "32")
+
+    # Regular body paragraph with English text: 仿宋_GB2312 + Times New Roman 三号
+    body_para = next(p for p in doc.paragraphs if "F-16V" in p.text)
+    assert run_spec(body_para.runs[0]) == ("仿宋_GB2312", "Times New Roman", "Times New Roman", "32")
+
+
+def test_gather_prioritizes_full_text_members_over_headlines(db):
+    cfg = er.load_config()
+    cfg["settings"]["max_members"] = 2
+    urls = [f"https://g/{i}" for i in range(4)]
+    arts = [
+        art(urls[0], "美國國會通過豪豬法案 快訊一", T0, summary=""),
+        art(urls[1], "美國國會通過豪豬法案 快訊二", T0 + timedelta(minutes=1), summary="短摘要"),
+        art(urls[2], "美國國會通過豪豬法案 完整報導", T0 + timedelta(minutes=2), summary=""),
+        art(urls[3], "美國國會通過豪豬法案 詳解", T0 + timedelta(minutes=3), summary=""),
+    ]
+    db.save_articles(arts)
+    db.save_article_texts(
+        {
+            urls[2]: "正文" * 80,
+            urls[3]: "詳解" * 90,
+        },
+        extractor="test",
+        fetched_at=T0 + timedelta(minutes=3),
+    )
+    er.ensure_tables(db.conn)
+    db.conn.execute(
+        "INSERT INTO event_reports (event_id, type, title, level, score, first_seen, last_seen, created_at, status) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        ("evr_gather_prio", "taiwan_allied_security", arts[0].title, "important", 70, T0.isoformat(), T0.isoformat(), T0.isoformat(), "pending"),
+    )
+    for i, u in enumerate(urls):
+        score = 90 if i < 2 else 70  # headline-only rows have higher score
+        db.conn.execute(
+            "INSERT INTO event_report_articles (url, event_id, title, type, score, added_at) VALUES (?, ?, ?, ?, ?, ?)",
+            (u, "evr_gather_prio", arts[i].title, "taiwan_allied_security", score, T0.isoformat()),
+        )
+    db.conn.commit()
+    mat = er.gather(db, "evr_gather_prio", cfg, T0 + timedelta(hours=1), fetch=False)
+    chosen_urls = {s["url"] for s in mat["sources"] if s["role"] == "本次報導"}
+    assert chosen_urls == {urls[2], urls[3]}

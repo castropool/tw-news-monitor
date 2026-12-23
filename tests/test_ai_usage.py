@@ -244,3 +244,89 @@ def test_a_call_that_would_cross_the_ceiling_is_refused(posts, monkeypatch):
     result = DeepSeekClient(api_key="k", model="deepseek/deepseek-v4-pro").analyze("sys", big_prompt)
     assert result["error"] == "budget_exceeded" and posts == []
     assert DeepSeekClient(api_key="k", model="deepseek/deepseek-v4-flash").analyze("s", "短")["status"] == "success"
+
+
+def test_gemini_helium_pricing_keeps_unknown_rate_unchanged():
+    assert ai_usage.estimate_cost("gemini-helium", 1_000_000, 1_000_000) == pytest.approx(1.50 + 7.50)
+    assert ai_usage.estimate_cost("models/gemini-4-neon", 1_000_000, 1_000_000) == pytest.approx(3.00 + 15.00)
+    assert ai_usage.estimate_cost("some-unknown-model", 1_000_000, 1_000_000) == pytest.approx(1.32 + 3.96)
+
+
+def test_per_provider_budget_isolation_between_deepseek_and_gemini(monkeypatch):
+    monkeypatch.setenv("AI_MONTHLY_BUDGET_USD", "30")
+    monkeypatch.setenv("GEMINI_MONTHLY_BUDGET_USD", "10")
+    # $16.42 already spent on DeepSeek must NOT block Gemini
+    ai_usage.record_call(
+        task="summary", provider="api.deepseek.com", model="deepseek-v4-flash",
+        status="success", input_tokens=10_000_000, output_tokens=9_106_060,
+    )
+    assert ai_usage.month_spend(provider="api.deepseek.com") == pytest.approx(16.42, abs=0.01)
+    ai_usage.check_budget(pending_cost=0.5, provider="generativelanguage.googleapis.com")
+    # Spending > $10 on Gemini blocks Gemini, but DeepSeek (< $30) stays allowed
+    ai_usage.record_call(
+        task="weekly_combined", provider="generativelanguage.googleapis.com", model="gemini-helium",
+        status="success", input_tokens=1_000_000, output_tokens=1_150_000,
+    )
+    with pytest.raises(ai_usage.BudgetExceeded):
+        ai_usage.check_budget(pending_cost=0.01, provider="generativelanguage.googleapis.com")
+    ai_usage.check_budget(pending_cost=1.0, provider="api.deepseek.com")
+
+
+def test_dual_provider_routing_and_gemini_payload(posts, monkeypatch):
+    from app import ai_client
+
+    monkeypatch.delenv("SUMMARIZER_API_KEY", raising=False)
+    monkeypatch.delenv("SUMMARIZER_BASE_URL", raising=False)
+    monkeypatch.delenv("SUMMARIZER_MODEL", raising=False)
+    monkeypatch.delenv("AI_STRONG_API_KEY", raising=False)
+    monkeypatch.delenv("AI_STRONG_BASE_URL", raising=False)
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "ds-key")
+    monkeypatch.setenv("DEEPSEEK_MODEL", "deepseek-v4-flash")
+    monkeypatch.setenv("AI_MODEL_FAST", "deepseek-v4-flash")
+    monkeypatch.setenv("GEMINI_API_KEY", "gm-key")
+    monkeypatch.setenv("AI_MODEL_STRONG", "gemini-helium")
+    monkeypatch.setenv("AI_MONTHLY_BUDGET_USD", "30")
+    monkeypatch.setenv("GEMINI_MONTHLY_BUDGET_USD", "10")
+
+    fast = ai_client.make_client("summary", "fast")
+    strong = ai_client.make_client("weekly_combined", "strong")
+    ev = ai_client.make_client("event_report", "strong")
+
+    assert fast is not None and fast.provider == "api.deepseek.com" and fast.model == "deepseek-v4-flash"
+    assert strong is not None and strong.provider == "generativelanguage.googleapis.com" and strong.model == "gemini-helium"
+    assert ev is not None and ev.provider == "generativelanguage.googleapis.com" and ev.model == "gemini-helium"
+
+    assert fast.analyze("sys", "user")["status"] == "success"
+    assert strong.analyze("sys", "user")["status"] == "success"
+
+    ds_body, gm_body = posts[0], posts[1]
+    assert ds_body.get("thinking") == {"type": "disabled"}
+    assert "thinking" not in gm_body
+    assert gm_body.get("reasoning_effort") == "high"
+
+
+def test_gemini_thinking_tokens_included_in_billed_output(monkeypatch):
+    import httpx
+
+    monkeypatch.setattr(
+        httpx,
+        "post",
+        lambda url, **kw: Resp(
+            content='{"ok": true}',
+            usage={"prompt_tokens": 62, "completion_tokens": 12, "total_tokens": 215},
+        ),
+    )
+    client = DeepSeekClient(
+        api_key="gm-key",
+        base_url="https://generativelanguage.googleapis.com/v1beta/openai",
+        model="gemini-helium",
+        task="weekly_combined",
+        reasoning_effort="high",
+    )
+    res = client.analyze("sys", "user")
+    assert res["status"] == "success"
+    assert res["input_tokens"] == 62
+    assert res["output_tokens"] == 153
+    task, model, status, calls, tin, tout, cost = ai_usage.month_report()[0]
+    assert (task, model, status, calls, tin, tout) == ("weekly_combined", "gemini-helium", "success", 1, 62, 153)
+    assert cost == pytest.approx(ai_usage.estimate_cost("gemini-helium", 62, 153))

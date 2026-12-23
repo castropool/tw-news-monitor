@@ -69,7 +69,6 @@ from .notification_candidates import (
 from .source_health import SourceHealthStore, SourceOutcome
 from .settings import get_settings, load_environment
 from .news_pipeline import run_delivery_core
-from .military import pla_activity
 from . import event_reports
 from .pilot import claims as pilot_claims
 from .programs import delivery as program_delivery
@@ -84,6 +83,7 @@ from .pipeline_models import CollectionResult
 from .election2026.config import load_election_config as load_election2026_config
 from .election2026.config import load_entities as load_election2026_entities
 from .election2026.classifier import classify_articles as classify_election2026_articles
+from .election_cycle import load_election_cycle_config, resolve_active_phase
 from .special_topics import is_dedicated_topic_article
 from .special_topics.config import load_special_topics_config
 from .special_topics.gate import (
@@ -1277,6 +1277,14 @@ def main() -> None:
         logger.info("2026 九合一选举专题 enabled")
     else:
         logger.info("2026 九合一选举专题 disabled (config missing or disabled)")
+    election_cycle_config = load_election_cycle_config(
+        project_root / "config" / "election_cycle.yaml"
+    )
+    _cycle_key, _cycle_cfg = resolve_active_phase(election_cycle_config)
+    if _cycle_key and _cycle_cfg:
+        logger.info("Election cycle section enabled: phase=%s heading=%s", _cycle_key, _cycle_cfg.get("heading"))
+    else:
+        logger.info("Election cycle section disabled")
     db_path = settings.news_db_path
     health_path = Path(os.getenv("INTERNATIONAL_SOURCE_HEALTH_PATH", "")) if os.getenv("INTERNATIONAL_SOURCE_HEALTH_PATH", "").strip() else project_root / "data" / "international_source_health.json"
     health_store = SourceHealthStore(health_path)
@@ -1435,6 +1443,7 @@ def main() -> None:
             articles,
             output_dir,
             generated_at=now,
+            election_cycle_config=election_cycle_config,
             military_topic_urls=_get_topic_urls_safe(articles, db, "military"),
             social_items=_get_social_word_items(db),
         )
@@ -1632,6 +1641,7 @@ def main() -> None:
                     election_config=election2026_config,
                     election_entities=election2026_entities,
                     election_annotations=election_annotations,
+                    election_cycle_config=election_cycle_config,
                     military_topic_urls=_get_topic_urls_safe(
                         digest_articles, db, "military"
                     ),
@@ -1741,6 +1751,7 @@ def main() -> None:
             election_config=election2026_config,
             election_entities=election2026_entities,
             election_annotations=election_annotations,
+            election_cycle_config=election_cycle_config,
             military_topic_urls=_get_topic_urls_safe(
                 word_articles, db, "military"
             ),
@@ -1847,6 +1858,7 @@ def main() -> None:
                 catch_up_urls=all_catch_up,
                 election_config=election2026_config,
                 election_entities=election2026_entities,
+                election_cycle_config=election_cycle_config,
                 military_topic_urls=_get_topic_urls_safe(
                     articles, db, "military"
                 ),
@@ -1934,10 +1946,6 @@ def main() -> None:
                 f"  [OK] KOL social: accounts={social_run.get('accounts_attempted')} "
                 f"new_posts={social_run.get('posts_new', 0)} failed={social_run.get('accounts_failed', 0)}"
             )
-        # MND daily PLA activity counts (PLA_ACTIVITY_ENABLED); never blocks news.
-        pla_run = pla_activity.collect_safe(db)
-        if pla_run.get("status") == "ok":
-            print(f"  [OK] PLA activity: parsed={pla_run.get('parsed')} stored={pla_run.get('stored')}")
         # Research-program tagging (PROGRAMS_TAGGING_ENABLED); never blocks news.
         program_tagging.run_safe(db)
         # Claim extraction (PILOT_EXTRACTION_ENABLED, PILOT_EXTRACTION_PROGRAMS); never blocks news.
@@ -2129,6 +2137,7 @@ def main() -> None:
                     election_config=election2026_config,
                     election_entities=election2026_entities,
                     election_annotations=election_annotations,
+                    election_cycle_config=election_cycle_config,
                     military_topic_urls=_get_topic_urls_safe(
                         digest_articles, db, "military"
                     ),

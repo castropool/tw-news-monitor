@@ -10,7 +10,7 @@ from app.word_digest import build_word_digest
 
 
 NOW = datetime(2026, 9, 4, 9, 0)
-ELECTION_CONFIG = load_election_config()
+ELECTION_CONFIG = {**load_election_config(), "enabled": True}
 ELECTION_ENTITIES = load_entities()
 
 

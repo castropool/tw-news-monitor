@@ -34,7 +34,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .llm_router.pricing import MODEL_PRICING, normalize_model_id
+from .llm_router.pricing import MODEL_PRICING, get_model_pricing, normalize_model_id
 
 logger = logging.getLogger(__name__)
 
@@ -173,7 +173,7 @@ def estimate_tokens(text: str | None) -> int:
 
 
 def estimate_cost(model: str, input_tokens: int, output_tokens: int) -> float:
-    pricing = MODEL_PRICING.get(normalize_model_id(model or ""))
+    pricing = get_model_pricing(model or "")
     if pricing is None:
         if model not in _warned_models:
             _warned_models.add(model)
@@ -189,35 +189,76 @@ def _month(now: datetime | None = None) -> str:
     return (now or datetime.now(timezone.utc)).astimezone(timezone.utc).strftime("%Y-%m")
 
 
-def month_spend(month: str | None = None, *, path: Path | None = None) -> float:
+def month_spend(month: str | None = None, *, path: Path | None = None, provider: str | None = None) -> float:
     conn = _connect(path)
     try:
-        row = conn.execute(
-            "SELECT COALESCE(SUM(cost_usd), 0) FROM ai_calls WHERE month = ?", (month or _month(),)
-        ).fetchone()
+        if provider:
+            row = conn.execute(
+                "SELECT COALESCE(SUM(cost_usd), 0) FROM ai_calls WHERE month = ? AND provider = ?",
+                (month or _month(), provider),
+            ).fetchone()
+        else:
+            row = conn.execute(
+                "SELECT COALESCE(SUM(cost_usd), 0) FROM ai_calls WHERE month = ?", (month or _month(),)
+            ).fetchone()
         return float(row[0])
     finally:
         conn.close()
 
 
+def _provider_budget_usd(provider: str | None) -> float | None:
+    if not provider:
+        return None
+    low = provider.lower()
+    if "googleapis.com" in low or "gemini" in low:
+        raw = os.getenv("GEMINI_MONTHLY_BUDGET_USD", "").strip()
+        if not raw:
+            return None
+        try:
+            return max(0.0, float(raw))
+        except ValueError:
+            return None
+    return None
+
+
 MAX_OUTPUT_ESTIMATE = 4000  # output tokens assumed for a call before it is made
 
 
-def check_budget(*, now: datetime | None = None, path: Path | None = None, pending_cost: float = 0.0) -> None:
+def check_budget(
+    *,
+    now: datetime | None = None,
+    path: Path | None = None,
+    pending_cost: float = 0.0,
+    provider: str | None = None,
+) -> None:
     """Raise BudgetExceeded when this month's estimated spend plus ``pending_cost``
     (the estimated cost of the call about to be made) would exceed the ceiling.
 
+    When ``GEMINI_MONTHLY_BUDGET_USD`` is set, Gemini calls are checked against
+    their own ceiling and non-Gemini calls are checked against ``AI_MONTHLY_BUDGET_USD``
+    independently, so separate provider credits never block each other.
     A ledger that cannot be read does not block calls (logged instead).
     """
+    prov_cap = _provider_budget_usd(provider)
+    isolate_gemini = bool(os.getenv("GEMINI_MONTHLY_BUDGET_USD", "").strip())
+    scope_provider: str | None = None
+    if prov_cap is not None:
+        ceiling = prov_cap
+        scope_provider = provider
+    elif provider and isolate_gemini:
+        ceiling = budget_usd()
+        scope_provider = provider
+    else:
+        ceiling = budget_usd()
     try:
-        spent = month_spend(_month(now), path=path)
+        spent = month_spend(_month(now), path=path, provider=scope_provider)
     except Exception as exc:  # noqa: BLE001
         logger.warning("AI usage ledger unreadable (%s); budget not enforced for this call", exc)
         return
-    ceiling = budget_usd()
     if spent >= ceiling or spent + pending_cost > ceiling:
+        label = f" ({scope_provider})" if scope_provider else ""
         raise BudgetExceeded(
-            f"monthly AI budget reached: estimated ${spent:.2f} spent + ${pending_cost:.4f} for this call"
+            f"monthly AI budget reached{label}: estimated ${spent:.2f} spent + ${pending_cost:.4f} for this call"
             f" of ${ceiling:.2f}"
         )
 
