@@ -13,6 +13,7 @@ from .wsj_newsletter import WSJNewsletterCollector
 from .bloomberg_newsletter import BloombergNewsletterCollector
 from .military import LtnMilitaryCollector, NownewsMilitaryCollector, MNAMilitaryCollector
 from .google_news import GoogleNewsRSSCollector
+from .html_list import HtmlListCollector, ModaCableFaultCollector
 
 
 __all__ = [
@@ -33,4 +34,6 @@ __all__ = [
     "NownewsMilitaryCollector",
     "MNAMilitaryCollector",
     "GoogleNewsRSSCollector",
+    "HtmlListCollector",
+    "ModaCableFaultCollector",
 ]

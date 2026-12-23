@@ -13,7 +13,7 @@ import json
 
 import yaml
 
-from .collectors import RSSCollector, UDNCollector, EBCCollector, CNAHtmlCollector, LtnRSSCollector, PresidentCollector, ZaobaoCollector, ReutersCollector, FTAlphavilleCollector, WSJRSSCollector, WSJNewsletterCollector, BloombergNewsletterCollector, LtnMilitaryCollector, NownewsMilitaryCollector, MNAMilitaryCollector, GoogleNewsRSSCollector
+from .collectors import RSSCollector, UDNCollector, EBCCollector, CNAHtmlCollector, LtnRSSCollector, PresidentCollector, ZaobaoCollector, ReutersCollector, FTAlphavilleCollector, WSJRSSCollector, WSJNewsletterCollector, BloombergNewsletterCollector, LtnMilitaryCollector, NownewsMilitaryCollector, MNAMilitaryCollector, GoogleNewsRSSCollector, HtmlListCollector, ModaCableFaultCollector
 from .category_classifier import apply_content_classification
 from .content_filter import apply_content_filter, load_content_filter
 from .military import (
@@ -113,6 +113,8 @@ COLLECTOR_MAP = {
     "nownews_military": NownewsMilitaryCollector,
     "mna_military": MNAMilitaryCollector,
     "google_news_rss": GoogleNewsRSSCollector,
+    "html_list": HtmlListCollector,
+    "moda_cable_faults": ModaCableFaultCollector,
 }
 
 _INTERNATIONAL_SOURCE_TYPES = {

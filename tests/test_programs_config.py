@@ -97,7 +97,8 @@ def test_retagging_drops_stale_rule_tags_but_keeps_lead_tags(tmp_path):
 
 
 
-def test_election_topic_routes_to_p6():
+def test_finished_local_elections_no_longer_route_to_p6():
     title = "2026新竹縣長當選結果／終結藍營25年執政！鄭朝方宣布當選"
     assert "P6" not in tagging.match(title, None, "politics")
-    assert tagging.match(title, None, "politics", topics={"election_2026_local"})["P6"] == ["topic:election_2026_local"]
+    assert "P6" not in tagging.match(title, None, "politics", topics={"election_2026_local"})
+    assert "P6" in tagging.match("立委補選提名 藍白整合破局", None, "politics")

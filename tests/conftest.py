@@ -12,3 +12,4 @@ def _isolated_ai_ledger(tmp_path, monkeypatch):
     monkeypatch.setenv("EVENT_REPORTS_DIR", str(tmp_path / "event_reports"))
     monkeypatch.setenv("ASSESSMENT_DIR", str(tmp_path / "assessments"))
     monkeypatch.setenv("ASSESSMENT_ROOT", str(tmp_path / "assessment_root"))
+    monkeypatch.setenv("FAST_ALERTS_DB_PATH", str(tmp_path / "fast_alerts.db"))

@@ -9,16 +9,12 @@ import httpx
 
 from app import event_reports as events
 from app.database import Database
+from app.fast_alerts import config as fast_config, sender as fast_sender, store as fast_store
+from app.fast_alerts.judge import EDITORIAL_STANDARD, is_drill
 from app.settings import get_settings
 
 logger = logging.getLogger("event_feishu")
 HEADER = "【台海战略研判】突发事件专报"
-EDITORIAL_STANDARD = """
-編審補充：先確認今天新發生或首次證實的具體事實，再判斷和臺灣研究課題的直接關聯。
-既有案件的新刊文或評論、例行巡航或驅離、僅恢復巡航均不足以通過。
-海外海事事故須有證據表明與臺灣的直接影響。地點敏感或未預告都不能代替實質後果。
-同一案件以已核實的新程序、政策或安全變化為準，避開重複的舊進展。
-"""
 
 
 class EditorialJudge:
@@ -49,8 +45,6 @@ def prepare_outbox(conn):
         WHEN OLD.status = 'pending' AND NEW.status = 'draft'
         BEGIN
             INSERT OR IGNORE INTO event_feishu_outbox(event_id, folder)
-            VALUES (NEW.event_id, NEW.folder);
-            INSERT OR IGNORE INTO event_feishu_group_alert(event_id, folder)
             VALUES (NEW.event_id, NEW.folder);
         END;
     """)
@@ -139,7 +133,50 @@ def group_alert_message(folder: Path) -> str:
     return "\n".join(parts)
 
 
+def alert_now(event, judgment, alert_sender, now, *, path=None):
+    """Tell the group as soon as the event is judged, before its report is written.
+
+    Goes through the ledger shared with the fast-alert service: whichever finds
+    the event first alerts, and an undelivered alert is tried again next run.
+    PLA drills are not alerted on (user decision 2026-12-23); their reports
+    are written as before.
+    """
+    if alert_sender is None:
+        return
+    title, etype, url, source, published = event
+    if is_drill(title, fast_config.load_config()):
+        return
+    published = events._aware(published)
+    message = fast_sender.for_group(fast_sender.event_message(
+        title=title, source_name=source or "", url=url or "", reason=judgment.get("reason") or "", published_at=published))
+    ledger = fast_store.connect(path)
+    try:
+        fast_store.claim_alert(ledger, audience=fast_store.GROUP, origin="event_report", title=title, etype=etype, url=url,
+                               source_name=source, message=message, published_at=published, detected_at=now, now=now)
+    finally:
+        ledger.close()
+
+
+def flush_alerts(alert_sender, now, *, path=None):
+    if alert_sender is None:
+        return
+    ledger = fast_store.connect(path)
+    try:
+        fast_store.flush_alerts(ledger, {fast_store.GROUP: alert_sender}, now)
+    finally:
+        ledger.close()
+
+
+def first_report(conn, event_id):
+    """(title, type, url, source, published) of the event's first report."""
+    return conn.execute(
+        """SELECT m.title, e.type, m.url, a.source_name, COALESCE(a.published_at, a.fetched_at)
+           FROM event_report_articles m JOIN event_reports e USING (event_id) LEFT JOIN articles a ON a.url = m.url
+           WHERE m.event_id = ? ORDER BY COALESCE(a.published_at, a.fetched_at), m.url LIMIT 1""", (event_id,)).fetchone()
+
+
 def dispatch_group_alerts(conn, alert_sender):
+    """Alerts queued before 2026-12-23, when they waited for the written report."""
     if alert_sender is None:
         return
     rows = conn.execute(
@@ -299,7 +336,7 @@ def dispatch(conn, client, webhook, mention_open_id="", file_sender=None):
             break
 
 
-def scan(db, cfg, started_at, now, deliver):
+def scan(db, cfg, started_at, now, deliver, alert=lambda event, judgment: None):
     conn = db.conn
     settings = cfg["settings"]
     candidates = [item for item in events.recent_candidates(db, cfg, now) if started_at <= item.when <= now]
@@ -316,12 +353,10 @@ def scan(db, cfg, started_at, now, deliver):
     rules = events._rules()
     client = events._judge_client()
     judge = EditorialJudge(client) if client is not None else None
+    to_write = []
+    # Judge and alert on every event first: neither the daily cap on reports nor
+    # the minutes it takes to write one may hold an alert back.
     for (event_id,) in pending:
-        if room == 0:
-            break
-        if expected_folder(event_id).exists():
-            logger.warning("Existing report directory preserved: %s", event_id)
-            continue
         j = events.judge_event(db, event_id, cfg, now, rules=rules, client=judge)
         if j.get("error"):
             if j["error"] == "budget_exceeded":
@@ -335,6 +370,17 @@ def scan(db, cfg, started_at, now, deliver):
             conn.execute("UPDATE event_reports SET status=? WHERE event_id=?", (verdict, event_id))
             conn.commit()
         if verdict != "write":
+            continue
+        try:
+            alert(first_report(conn, event_id), j)
+        except Exception:  # an alert that fails must not cost the report
+            logger.exception("Group alert failed: %s", event_id)
+        to_write.append((event_id, j))
+    for event_id, j in to_write:
+        if room == 0:
+            break
+        if expected_folder(event_id).exists():
+            logger.warning("Existing report directory preserved: %s", event_id)
             continue
         result = events.generate(db, event_id, cfg, now, fetch=False, sudden=j.get("reasons", []))
         if result["status"] == "draft":
@@ -390,8 +436,15 @@ def main():
         def deliver():
             dispatch(db.conn, client, sender, mention_open_id=mention_open_id, file_sender=file_sender)
             dispatch_group_alerts(db.conn, alert_sender)
+        def alert(event, judgment):
+            alert_now(event, judgment, alert_sender, now)
+            flush_alerts(alert_sender, now)
+        try:
+            flush_alerts(alert_sender, now)
+        except Exception:
+            logger.exception("Queued group alerts failed")
         deliver()
-        scan(db, events.load_config(), started_at, now, deliver)
+        scan(db, events.load_config(), started_at, now, deliver, alert)
 
 
 if __name__ == "__main__":

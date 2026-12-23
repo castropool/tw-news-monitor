@@ -11,9 +11,9 @@ from app.election2026.config import (
 
 
 class TestLoadElectionConfig:
-    def test_real_config_enabled(self):
+    def test_real_config_loads(self):
         cfg = load_election_config()
-        assert cfg["enabled"] is True
+        assert cfg["enabled"] is False    # switched off after the 2026 elections
         assert cfg["thresholds"]["direct"] == 60
         assert cfg["thresholds"]["review"] == 40
         # 词表齐全

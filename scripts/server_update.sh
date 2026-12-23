@@ -106,6 +106,11 @@ resume() { if [[ $PAUSED -eq 1 ]]; then systemctl start "$TIMER"; fi; }
 trap 'resume; rm -rf "$TMP"' EXIT
 git checkout -q -B "$BRANCH" "$NEW"
 resume; PAUSED=0
+# The fast-alert service keeps running between timer runs; restart it on the new code if it is on.
+FAST_SERVICE="${FAST_SERVICE:-tw-news-fast-alerts.service}"
+if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet "$FAST_SERVICE" 2>/dev/null; then
+  systemctl restart "$FAST_SERVICE" && echo "== Restarted $FAST_SERVICE"
+fi
 
 # 5. Summary
 "$PYTHON" - <<'PY'

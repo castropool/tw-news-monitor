@@ -1,0 +1,20 @@
+# 突发事件快速提醒。安装前把 WorkingDirectory、ExecStart、User 改为服务器上的实际值。
+[Unit]
+Description=Taiwan news fast alerts
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/tw-news-monitor
+# 与专报服务共用机器人与群设置；项目 .env 由程序自行读取
+EnvironmentFile=-/etc/tw-news-event-feishu.env
+ExecStart=/opt/tw-news-monitor/.venv/bin/python -m app.fast_alerts.cli run
+# User=
+# 异常退出才重启；FAST_ALERTS_ENABLED 未开启时程序正常结束
+Restart=on-failure
+RestartSec=15
+RestartPreventExitStatus=2
+
+[Install]
+WantedBy=multi-user.target
